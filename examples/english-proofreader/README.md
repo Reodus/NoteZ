@@ -8,4 +8,8 @@ An optional NoteZ vault plugin that checks English spelling and grammar while ed
 
 Try typing **She ate a apple for lunch.** Pause, hover over the yellow underline under **a**, and click **an**. Undo restores the original text. The engine uses American English.
 
+Select a single-line English sentence to open **Sentence suggestions** below the editor. For example, select **I am writing in order to explain the change.** The panel previews a shorter version and a conversational version, with a reason for each. Click **Apply** to replace the selection in one undoable edit. The offline style rules offer alternatives when they recognize a phrase. Selections of up to 1,000 UTF-16 code units are supported.
+
+Wiki link destinations are protected, including heading fragments and embedded note targets. Read-only mode keeps explanations and previews visible. To run the regression tests after building, run `node --test test.mjs` with Node.js 22 or later.
+
 Harper is distributed under the Apache License 2.0. Its license is included in the generated plugin.

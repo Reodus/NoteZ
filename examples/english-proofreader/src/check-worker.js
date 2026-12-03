@@ -14,13 +14,19 @@ self.onmessage = async ({ data }) => {
     }
     const { linter, Language, SuggestionKind } = await engine;
     const { text, id, typst } = data;
-    // Harper spans count Unicode scalar values. CodeMirror positions count UTF-16 units.
-    const offsets = [0];
-    for (const c of text) offsets.push(offsets[offsets.length - 1] + c.length);
+    // NoteZ resolves everything before the first pipe (including #headings)
+    // as the destination. The optional label after the pipe is ordinary prose.
+    const targets = Array.from(text.matchAll(/\[\[[^\]|\n]*/g),
+      match => ({ from: match.index, to: match.index + match[0].length }));
     const issues = [];
     for (const lint of linter.lint(text, typst ? Language.Typst : Language.Markdown, false, undefined, true, true)) {
       const span = lint.span();
-      const from = offsets[span.start], to = offsets[span.end];
+      const from = span.start, to = span.end;
+      if (targets.some(target => from < target.to && target.from < to)) {
+        span.free();
+        lint.free();
+        continue;
+      }
       const original = text.slice(from, to);
       const choices = lint.suggestions().map(s => {
         const value = s.get_replacement_text();
@@ -36,7 +42,7 @@ self.onmessage = async ({ data }) => {
       span.free();
       lint.free();
     }
-    self.postMessage({ id, issues });
+    self.postMessage({ id, issues, targets });
   } catch (err) {
     self.postMessage({ id: data.id, error: String(err) });
   }
