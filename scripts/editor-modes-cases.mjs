@@ -2,8 +2,141 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
+  const examples = [
+    ['We decided to stay home.', 'تصمیم گرفتیم در خانه بمانیم.'],
+    ['She offered to drive me home.', 'پیشنهاد داد با ماشین مرا به خانه برساند.'],
+    ['He pretended to be asleep.', 'وانمود کرد خواب است.'],
+    ['I’d like to learn French.', 'دلم می‌خواهد فرانسه یاد بگیرم.'],
+  ];
+  const wrap = 'واژه '.repeat(48).trim();
+  const list = examples.map(([en, fa]) => '- `' + en + '` ' + fa);
+  const note = ['# Grammar', '', '::: {align=right}', '', ...list, '',
+    '- ' + wrap, '  ادامهٔ آیتم', '  - Nested English item', '', ':::', '',
+    '- English list', '- آیتم بعدی', '',
+    '::: {lang=fa align=left}', '', '1. English numbered item', '2. [x] Checked task', '', ':::', '',
+    '::: {dir=ltr}', '', '- فهرست با جهت صریح', '', ':::', '',
+    '- [x] `setup()` https://example.invalid', '- [ ] ادامهٔ چک‌لیست'].join('\n');
+  const open = async (file, text) => {
+    writeFileSync(path.join(vault, file), text);
+    await evaluate(`window.test.s.openNote(${JSON.stringify(file)})`);
+  };
+  const mode = (name) => evaluate(`window.test.s.setPrefs('editorMode', ${JSON.stringify(name)})`);
+  await evaluate(`window.test.s.setWorkspaceLayout('editor')`);
+  await open('ListDirection.md', note);
+  for (const name of ['source', 'live', 'read']) {
+    await mode(name);
+    const layout = await evaluate(`(() => {
+      const v = window.test.s.editorView();
+      const coords = (pos, side) => v.coordsAtPos(pos, side);
+      const lines = [...v.contentDOM.querySelectorAll('.cm-line')];
+      const line = (text) => lines.find(line => line.textContent.includes(text));
+      const style = (text) => getComputedStyle(line(text));
+      const doc = v.state.doc.toString();
+      const examples = ${JSON.stringify(examples)};
+      const rows = examples.map(([en, fa]) => {
+        const row = line(en);
+        const marker = row.querySelector('.cm-nz-lp-bullet, .cm-nz-lp-prefix').getBoundingClientRect();
+        const pos = doc.indexOf(en);
+        const first = coords(pos, 1);
+        const period = coords(pos + en.length - 1, 1);
+        return { direction: style(en).direction, align: style(en).textAlign,
+          marker: marker.right, enLTR: first.left < period.left, markerBeforeText: marker.right > period.left };
+      });
+      const wrapAt = doc.indexOf(${JSON.stringify(wrap)});
+      const first = coords(wrapAt, 1);
+      let wrapped = null;
+      for (let i = 5; i < ${wrap.length}; i += 5) {
+        const point = coords(wrapAt + i, 1);
+        if (point && point.top > first.top + 2) { wrapped = point; break; }
+      }
+      return { rows, wrapped: wrapped && Math.abs(wrapped.right - first.right),
+        continuation: style('ادامهٔ آیتم').direction, nested: style('Nested English item').direction,
+        separate: style('آیتم بعدی').direction, numbered: style('English numbered item').direction,
+        numberedAlign: style('English numbered item').textAlign, task: style('Checked task').direction,
+        explicit: style('فهرست با جهت صریح').direction, taskWithoutProse: style('setup()').direction };
+    })()`);
+    for (const row of layout.rows) {
+      assert.equal(row.direction, 'rtl', name);
+      assert.equal(row.align, 'right', name);
+      assert.ok(row.enLTR && row.markerBeforeText, JSON.stringify({ name, row }));
+      assert.ok(Math.abs(row.marker - layout.rows[0].marker) < 2, JSON.stringify({ name, rows: layout.rows }));
+    }
+    assert.ok(layout.wrapped !== null && layout.wrapped < 2, JSON.stringify({ name, wrapped: layout.wrapped }));
+    const { rows, wrapped, ...directions } = layout;
+    assert.deepEqual(directions, { continuation: 'rtl', nested: 'rtl', separate: 'ltr',
+      numbered: 'rtl', numberedAlign: 'left', task: 'rtl', explicit: 'ltr', taskWithoutProse: 'rtl' }, name);
+  }
+  assert.equal(readFileSync(path.join(vault, 'ListDirection.md'), 'utf8'), note);
+
+  const bare = 'https://bare.example.invalid/a?q=1#part';
+  const auto = 'http://auto.example.invalid/b';
+  const labeled = 'https://labeled.example.invalid/c_(part)';
+  const ignored = 'https://ignored.example.invalid/code';
+  const image = 'https://image.example.invalid/inline.png';
+  const hoverNote = [
+    'راهنما ' + bare, '', '<' + auto + '>', '', '[راهنمای اصلی](' + labeled + ' "Title")', '',
+    '`' + ignored + '`', '', '![Image label](' + image + ')', '', '[Local label](Audit.md)', '', '[[Audit]]',
+  ].join('\n');
+  await open('LinkHover.md', hoverNote);
+  await until(() => evaluate(`window.test.s.editorView().state.doc.toString().includes(${JSON.stringify(bare)})`), 'URL fixture loaded');
+  const move = (point) => rpc('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  const hover = async (text) => {
+    const point = await evaluate(`(() => {
+      const v = window.test.s.editorView(), start = v.state.doc.toString().indexOf(${JSON.stringify(text)});
+      if (start < 0) throw Error('Fixture text missing');
+      const pos = start + 2;
+      const a = v.coordsAtPos(pos, 1), b = v.coordsAtPos(pos + 1, -1);
+      const point = { x: (a.left + b.left) / 2, y: (a.top + a.bottom) / 2 };
+      return { point, position: v.posAtCoords(point), hit: document.elementFromPoint(point.x, point.y)?.outerHTML.slice(0, 160) };
+    })()`);
+    assert.ok(point.position !== null && point.hit, JSON.stringify({ text, ...point }));
+    await move({ x: point.point.x + 1, y: point.point.y });
+    await move(point.point);
+    return point;
+  };
+  const preview = '.cm-nz-web-preview';
+  const away = async () => {
+    await move({ x: 5, y: 5 });
+    await until(() => evaluate(`!document.querySelector('.cm-nz-link-preview')`), 'link tooltip closes on mouseout');
+  };
+  await rpc('Network.setBlockedURLs', { urls: ['*://*.example.invalid/*'] });
+  for (const name of ['source', 'live', 'read']) {
+    await mode(name);
+    await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    for (const [label, url] of [[bare, bare], [auto, auto], ['راهنمای اصلی', labeled]]) {
+      const point = await hover(label);
+      const hostname = new URL(url).hostname;
+      await until(() => evaluate(`document.querySelector('.cm-nz-web-address')?.textContent === ${JSON.stringify(url)}`),
+        `${name} web link preview for ${label} at ${JSON.stringify(point)}`, 3500);
+      assert.deepEqual(await evaluate(`(() => {
+        const tip = document.querySelector('${preview}');
+        return { domain: tip.firstElementChild.textContent, direction: getComputedStyle(tip).direction,
+          remoteElements: tip.querySelectorAll('iframe,img,script,a').length };
+      })()`), { domain: hostname, direction: 'ltr', remoteElements: 0 });
+      await away();
+    }
+  }
+  await mode('source');
+  for (const text of [ignored, image, 'Local label']) {
+    await hover(text);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    assert.equal(await evaluate(`!!document.querySelector('${preview}')`), false, text);
+    await away();
+  }
+  await hover('Audit]]');
+  await until(() => evaluate(`document.querySelector('.cm-nz-preview-head')?.textContent === 'Audit'`), 'existing wiki hover');
+  await away();
+  await rpc('Network.setBlockedURLs', { urls: [] });
+  assert.equal(readFileSync(path.join(vault, 'LinkHover.md'), 'utf8'), hoverNote);
+  await evaluate(`window.test.s.openNote('Audit.md')`);
+  console.log('Markdown lists and offline URL hover: Source, Live, Reading');
+}
+
 export async function checkEditorModes({ evaluate, rpc, until, vault, scratch }) {
   const initialTabs = await evaluate('window.test.s.state.tabs.slice()');
+  await rpc('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false });
+  await checkMarkdownLayout({ evaluate, rpc, until, vault });
   const asset = 'عکس تیم.png';
   const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNYVf4OAAPeAhDhAzbvAAAAAElFTkSuQmCC', 'base64');
   writeFileSync(path.join(vault, asset), pixel);

@@ -156,7 +156,6 @@ function build(state: EditorState, typstMode: boolean): DecorationSet {
     if (merged.box !== undefined) classes.push("cm-nz-boxed");
     const attrs: Record<string, string> = {};
     if (style.length) attrs.style = style.join(";");
-    if (merged.dir === "rtl" || merged.dir === "ltr") attrs.dir = merged.dir;
     if (div) classes.push("cm-nz-in-div");
     if (classes.length || Object.keys(attrs).length) b.add(line.from, line.from, lineDeco(classes.join(" "), attrs));
 

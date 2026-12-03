@@ -133,7 +133,7 @@ export default function Toolbar() {
         formatting: null,
       };
     const pos = v.state.selection.main.head;
-    const direction = editorLineDirection(v.state.doc, pos);
+    const direction = editorLineDirection(v.state, pos);
     const marks = new Set((["bold", "italic", "underline", "strike", "code"] as InlineKind[]).filter((k) => inlineActive(v.state, k)));
     return {
       style: blockStyleAt(v.state, pos),
