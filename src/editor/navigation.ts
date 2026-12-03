@@ -25,7 +25,7 @@ export function revealEditorPosition(view: EditorView, position: number, y: "nea
   view.dispatch({ selection: { anchor: position } });
   view.focus();
 
-  let framesLeft = 16;
+  let framesLeft = 120;
   let visibleFrames = 0;
   let center = y === "center";
   const settle = () => {
