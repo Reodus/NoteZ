@@ -12,6 +12,8 @@ The folder name must equal `id`. Enable it in **Settings → Plugins**. Everythi
 through `api` (commands, buttons, panels, blocks, editor extensions, event handlers) is removed
 automatically when the plugin is disabled.
 
+For an offline grammar and spelling plugin, see the [English proofreader](../examples/english-proofreader/README.md).
+
 Full types: [`notez-plugin.d.ts`](./notez-plugin.d.ts). A complete working example is in
 `examples/sample-vault/.notez/plugins/progress-bars/`.
 
