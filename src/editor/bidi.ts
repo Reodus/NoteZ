@@ -20,9 +20,11 @@
 // Lines inside a `::: {dir=rtl}` / `::: {dir=ltr}` block (the toolbar's
 // paragraph-direction buttons) or a `::: {lang=ar}` block take that direction
 // instead of the guess.
-import { EditorSelection, Prec, RangeSetBuilder } from "@codemirror/state";
+import { EditorSelection, Prec, RangeSetBuilder, type EditorState } from "@codemirror/state";
+import { syntaxTree } from "@codemirror/language";
 import { Decoration, DecorationSet, Direction, EditorView, keymap, ViewPlugin, ViewUpdate } from "@codemirror/view";
-import { RTL, rtlLine, explicitDirs } from "./dirrules";
+import { RTL, rtlLine, explicitDirAt, explicitDirs } from "./dirrules";
+import { listLines } from "./listLayout";
 
 export { RTL, isRtlLang, rtlLine, explicitDirAt, tableDir } from "./dirrules";
 
@@ -30,6 +32,8 @@ const autoDir = Decoration.line({ attributes: { dir: "auto" } });
 const rtlDir = Decoration.line({ attributes: { dir: "rtl" } });
 const ltrDir = Decoration.line({ attributes: { dir: "ltr" } });
 const ltrRun = Decoration.mark({ bidiIsolate: Direction.LTR, class: "cm-nz-ltr-run", attributes: { dir: "ltr" } });
+// Include the replacement widget when it covers the entire marker.
+const listPrefix = Decoration.mark({ class: "cm-nz-lp-prefix", inclusive: true });
 
 const LATIN = /[A-Za-z0-9_]/;
 const RUN = /[A-Za-z0-9_][A-Za-z0-9_ .,:;'"!?+\-*/=<>@#$%&|~^\\(){}[\]]*/g;
@@ -138,22 +142,33 @@ function lineDirection(text: string, forced: "rtl" | "ltr" | null) {
   return forced ?? (RTL.test(text) && rtlLine(text) ? "rtl" : "auto");
 }
 
-/** Uses the same rules as the line decorations without measuring the view. */
-export function editorLineDirection(doc: EditorView["state"]["doc"], pos: number) {
+/** Use the same direction in the toolbar and the editor. */
+export function editorLineDirection(state: EditorState, pos: number) {
+  const { doc } = state;
   const line = doc.lineAt(pos);
-  const forced = mathBlockLines(doc, line.number).has(line.number) ? "ltr" : explicitDirs(doc, line.number)[line.number];
+  const forced = mathBlockLines(doc, line.number).has(line.number) ? "ltr" :
+    explicitDirAt(doc, line.number) ?? listLines(state).get(line.number)?.direction ?? null;
   return lineDirection(line.text, forced);
+}
+
+function indentation(text: string, tabSize: number): number {
+  let cols = 0;
+  for (const ch of text) cols += ch === "\t" ? tabSize - (cols % tabSize) : 1;
+  return cols * 0.5;
 }
 
 interface Decos {
   lines: DecorationSet;
   runs: DecorationSet;
+  prefixes: DecorationSet;
 }
 
 function build(view: EditorView): Decos {
   const lines = new RangeSetBuilder<Decoration>();
   const runs = new RangeSetBuilder<Decoration>();
+  const prefixes = new RangeSetBuilder<Decoration>();
   const doc = view.state.doc;
+  const lists = listLines(view.state);
   const ranges = view.visibleRanges;
   const last = ranges.length ? doc.lineAt(ranges[ranges.length - 1].to).number : 0;
   const dirs = ranges.length ? explicitDirs(doc, last) : [];
@@ -167,18 +182,42 @@ function build(view: EditorView): Decos {
       // Re-adding an earlier bidi run would make RangeSetBuilder throw.
       if (line.number <= lastLine) continue;
       lastLine = line.number;
-      const forced = math.has(line.number) ? "ltr" : dirs[line.number];
+      const list = lists.get(line.number);
+      const forced = math.has(line.number) ? "ltr" : dirs[line.number] ?? list?.direction ?? null;
       const dir = lineDirection(line.text, forced);
       const rtl = dir === "rtl";
       lines.add(line.from, line.from, rtl ? rtlDir : dir === "ltr" ? ltrDir : autoDir);
       const marks: [number, number, Decoration][] = rtl ? ltrRanges(line.text).map(([a, b]) => [a, b, ltrRun]) : [];
+      if (list?.item) {
+        const { marker, ordered, taskMarker } = list.item;
+        const first = doc.lineAt(marker.from);
+        const lead = doc.sliceString(first.from, marker.from);
+        if (/^[ \t]*$/.test(lead)) {
+          const markerWidth = ordered ? (marker.to - marker.from) * 0.6 + 0.8 : 1.5;
+          const indent = indentation(lead, view.state.tabSize);
+          const rendered = indent + (taskMarker ? 1.8 : markerWidth);
+          const source = indent + markerWidth + (taskMarker ? 2.4 : 0);
+          const continuation = list.continuation ? indentation(/^[ \t]*/.exec(line.text)![0], view.state.tabSize) : 0;
+          const style = `--list-prefix-source:${source}em;--list-prefix-live:${rendered}em;--list-continuation:${continuation}em`;
+          const className = list.continuation ? "cm-nz-list-continuation" : "cm-nz-list-item";
+          lines.add(line.from, line.from, Decoration.line({ class: className, attributes: { style } }));
+          if (!list.continuation) {
+            const end = taskMarker?.to ?? marker.to;
+            const space = /[ \t]/.test(doc.sliceString(end, end + 1)) ? 1 : 0;
+            prefixes.add(line.from, end + space, listPrefix);
+            if (rtl && (ordered || taskMarker)) {
+              marks.push([marker.from - line.from, end - line.from, ltrRun]);
+            }
+          }
+        }
+      }
       if (RTL.test(line.text)) for (const [a, b] of rtlCaptions(line.text)) marks.push([a, b, rtlRun]);
       // Outer ranges first when two start together.
       marks.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
       for (const [a, b, d] of marks) if (b > a) runs.add(line.from + a, line.from + b, d);
     }
   }
-  return { lines: lines.finish(), runs: runs.finish() };
+  return { lines: lines.finish(), runs: runs.finish(), prefixes: prefixes.finish() };
 }
 
 const autoDirPlugin = ViewPlugin.fromClass(
@@ -188,13 +227,15 @@ const autoDirPlugin = ViewPlugin.fromClass(
       this.decos = build(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged) this.decos = build(u.view);
+      if (u.docChanged || u.viewportChanged || u.startState.tabSize !== u.state.tabSize ||
+          syntaxTree(u.startState) !== syntaxTree(u.state)) this.decos = build(u.view);
     }
   },
   {
     provide: (p) => [
       EditorView.decorations.of((v) => v.plugin(p)?.decos.lines ?? Decoration.none),
       EditorView.decorations.of((v) => v.plugin(p)?.decos.runs ?? Decoration.none),
+      EditorView.outerDecorations.of((v) => v.plugin(p)?.decos.prefixes ?? Decoration.none),
       EditorView.bidiIsolatedRanges.of((v) => v.plugin(p)?.decos.runs ?? Decoration.none),
     ],
   },

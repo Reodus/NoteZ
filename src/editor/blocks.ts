@@ -3,6 +3,7 @@
 // the blink that marks a block you jumped to.
 import { RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, hoverTooltip, ViewPlugin, ViewUpdate, WidgetType } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { ipc, stem, BlockHit } from "../core/ipc";
 import { app } from "../core/app";
@@ -132,6 +133,53 @@ export async function blockRefCompletion(ctx: CompletionContext): Promise<Comple
 
 const LINK = /!?\[\[([^\]\n]+)\]\]/g;
 
+function webLinkAt(view: EditorView, pos: number, side: -1 | 1) {
+  const { state } = view;
+  let bare = null;
+  for (let node = syntaxTree(state).resolveInner(pos, side); node.parent; node = node.parent) {
+    if (node.name === "Image" || node.name === "SpacedImage" || node.name === "LinkReference") return null;
+    if (node.name === "Link" || node.name === "Autolink") {
+      const target = node.getChild("URL");
+      return target ? { from: node.from, to: node.to, target } : null;
+    }
+    if (node.name === "URL") {
+      bare = { from: node.from, to: node.to, target: node };
+    }
+  }
+  return bare;
+}
+
+function webPreview(view: EditorView, pos: number, side: -1 | 1) {
+  const link = webLinkAt(view, pos, side);
+  if (!link) return null;
+  const address = view.state.sliceDoc(link.target.from, link.target.to).replace(/^<|>$/g, "");
+  if (!/^https?:\/\//i.test(address)) return null;
+  let hostname: string;
+  try {
+    hostname = new URL(address).hostname;
+  } catch {
+    return null;
+  }
+  return {
+    pos: link.from,
+    end: link.to,
+    above: true,
+    create() {
+      const dom = document.createElement("div");
+      dom.className = "cm-nz-link-preview cm-nz-web-preview";
+      dom.dir = "ltr";
+      const domain = document.createElement("div");
+      domain.className = "cm-nz-web-domain";
+      domain.textContent = hostname;
+      const url = document.createElement("div");
+      url.className = "cm-nz-web-address";
+      url.textContent = address;
+      dom.append(domain, url);
+      return { dom };
+    },
+  };
+}
+
 async function fillPreview(el: HTMLElement, from: string, link: string) {
   const target = link.split("|")[0].trim();
   const sec = await ipc.noteSection(from, target).catch(() => null);
@@ -151,9 +199,9 @@ async function fillPreview(el: HTMLElement, from: string, link: string) {
   el.replaceChildren(head, body);
 }
 
-/** Hovering a `[[link]]` shows what it points at. */
+/** Hovering a wiki link or web URL shows its destination. */
 const linkHover = hoverTooltip(
-  (view, pos) => {
+  (view, pos, side) => {
     const from = state.active;
     if (!from || from.endsWith(".typ")) return null;
     const line = view.state.doc.lineAt(pos);
@@ -176,7 +224,7 @@ const linkHover = hoverTooltip(
         },
       };
     }
-    return null;
+    return webPreview(view, pos, side);
   },
   { hoverTime: 400 },
 );
