@@ -42,7 +42,7 @@ self.onmessage = async ({ data }) => {
       span.free();
       lint.free();
     }
-    self.postMessage({ id, issues, targets });
+    self.postMessage({ id, issues });
   } catch (err) {
     self.postMessage({ id: data.id, error: String(err) });
   }
