@@ -12,4 +12,10 @@ Select a single-line English sentence to open **Sentence suggestions** below the
 
 Wiki link destinations are protected, including heading fragments and embedded note targets. Read-only mode keeps explanations and previews visible. To run the regression tests after building, run `node --test test.mjs` with Node.js 22 or later.
 
+### AI sentence suggestions
+
+With [Ollama](https://ollama.com/) running on your machine, install the local model once with `ollama pull gemma4`. Select a plain English sentence and pause briefly. **AI** suggestions appear above the quick rule-based edits, with a preview and a reason for each change. Review the proposed meaning before clicking **Apply**. Changing the selection cancels its pending review.
+
+The plugin contacts Ollama at `127.0.0.1:11434` and sends only the selected sentence to the chat endpoint. It checks that Gemma 4 is installed locally and rejects cloud aliases. After installing the model, inference works offline. Without Ollama, Harper and the instant style rules still work.
+
 Harper is distributed under the Apache License 2.0. Its license is included in the generated plugin.

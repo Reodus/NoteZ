@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { sentenceOptions } from "./src/sentence.js";
+import { aiSentenceOptions, sentenceOptions } from "./src/sentence.js";
 
 // Run after build.py. Exercise the actual worker with the pinned Harper engine.
 const built = new URL("./dist/english-proofreader/", import.meta.url);
@@ -35,4 +35,11 @@ test("sentence previews are distinct, explain their edits and respect protected 
   assert.deepEqual(sentenceOptions("She ate a apple.", 8, [issue], true), [
     { label: "Grammar & spelling", text: "She ate an apple.", reason: issue.message }
   ]);
+});
+
+test("a cloud alias is rejected before the selection is sent", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ remote_model: "gemma4", remote_host: "https://ollama.com" }));
+  await assert.rejects(aiSentenceOptions("A private sentence.", new AbortController().signal), /local Gemma/);
+  assert.deepEqual(fetch.mock.calls.map(c => JSON.parse(c.arguments[1].body)), [{ model: "gemma4:latest" }]);
 });
