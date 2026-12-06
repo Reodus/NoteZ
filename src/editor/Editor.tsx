@@ -8,11 +8,12 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { spacedImages } from "./imageSyntax";
 import { tableBoundaries } from "./tableSyntax";
+import { listDirectionSyntax } from "./listLayout";
 import { footnoteDefinitions } from "./footnotes";
 import { footnoteComposer } from "./footnoteComposer";
 import { languages } from "@codemirror/language-data";
 import { codeLanguage } from "./asm";
-import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
+import { bracketMatching, indentOnInput, indentUnit, syntaxTree } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, CompletionContext, completionKeymap } from "@codemirror/autocomplete";
 import { setDiagnostics, lintGutter, Diagnostic as CmDiagnostic } from "@codemirror/lint";
@@ -134,7 +135,7 @@ async function wikilinkCompletion(ctx: CompletionContext) {
 }
 
 /** Open a link target: a note name/path (with `#Heading` or `#^block`), or an external URL. */
-export function openLinkTarget(target: string, markdown = false): boolean {
+export function openLinkTarget(target: string, markdown = false, from = state.active): boolean {
   if (/^(https?:|mailto:)/i.test(target)) {
     void openUrl(target);
     return true;
@@ -147,9 +148,14 @@ export function openLinkTarget(target: string, markdown = false): boolean {
   } catch {
     /* keep as typed */
   }
-  if (!name) return sub ? revealInOpenNote(sub) : false;
+  if (!name) {
+    if (!sub) return false;
+    if (!from || from === state.active) return revealInOpenNote(sub);
+    void openNote(from).then(() => whenShown(from, () => revealInOpenNote(sub)));
+    return true;
+  }
   const files = allFiles();
-  const local = dirname(state.active ?? "");
+  const local = dirname(from ?? "");
   const resolvePath = (path: string) => {
     const parts: string[] = [];
     for (const part of path.split("/")) {
@@ -212,6 +218,18 @@ const linkClick = EditorView.domEventHandlers({
     if (!(e.ctrlKey || e.metaKey)) return false;
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     if (pos == null) return false;
+    const tree = syntaxTree(view.state);
+    for (const side of [1, -1] as const) {
+      for (let node = tree.resolveInner(pos, side); node.parent; node = node.parent) {
+        if (node.name !== "Link" && node.name !== "Autolink") continue;
+        const url = node.getChild("URL");
+        if (url && openLinkTarget(view.state.sliceDoc(url.from, url.to).replace(/^<|>$/g, ""), true)) {
+          e.preventDefault();
+          return true;
+        }
+        break;
+      }
+    }
     const line = view.state.doc.lineAt(pos);
     const off = pos - line.from;
     for (const m of line.text.matchAll(/\[\[([^\]]+)\]\]|\]\(([^)\s]+)[^)]*\)/g)) {
@@ -248,7 +266,7 @@ function formattingKeymap() {
 
 function languageFor(path: string): Extension {
   if (path.endsWith(".typ")) return typst;
-  return markdown({ base: markdownLanguage, codeLanguages: codeLanguage(languages), extensions: [footnoteDefinitions, spacedImages, tableBoundaries] });
+  return markdown({ base: markdownLanguage, codeLanguages: codeLanguage(languages), extensions: [footnoteDefinitions, spacedImages, tableBoundaries, listDirectionSyntax] });
 }
 
 /** Editor state per open tab (undo history, cursor), kept while the editor
@@ -347,7 +365,7 @@ export default function Editor() {
         linkClick,
         editorContextMenu(openLinkTarget),
         placeholder(path.endsWith(".typ") ? "= Start writing Typst…" : "شروع به نوشتن کنید… / Start writing…"),
-        previewsComp.of(blockPreviews(prefs.inlinePreviews, isDark())),
+        previewsComp.of(blockPreviews(prefs.inlinePreviews && prefs.editorMode !== "source", isDark())),
         modeComp.of(editorMode(path)),
         EditorState.transactionFilter.of((tr) => tr.startState.readOnly && tr.docChanged && !tr.annotation(syncedContent) ? [] : tr),
         pluginComp.of(app.editorExtensions.items()),
@@ -400,7 +418,7 @@ export default function Editor() {
         refreshComments.of(),
         commentsComp.reconfigure(prefs.disabledBuiltins.includes("core.comments") ? [] : commentExtension(path)),
         lineNumbersComp.reconfigure(prefs.lineNumbers ? lineNumbers() : []),
-        previewsComp.reconfigure(blockPreviews(prefs.inlinePreviews, isDark())),
+        previewsComp.reconfigure(blockPreviews(prefs.inlinePreviews && prefs.editorMode !== "source", isDark())),
         modeComp.reconfigure(editorMode(path)),
         pluginComp.reconfigure(app.editorExtensions.items()),
         prefsComp.reconfigure(editorPrefs()),
@@ -445,7 +463,7 @@ export default function Editor() {
 
   createEffect(on(() => state.active, (path) => show(path)));
 
-  createEffect(on(() => [prefs.lineNumbers, prefs.inlinePreviews, isDark()] as const, ([ln, pv, dark]) => {
+  createEffect(on(() => [prefs.lineNumbers, prefs.inlinePreviews && prefs.editorMode !== "source", isDark()] as const, ([ln, pv, dark]) => {
     view?.dispatch({
       effects: [
         lineNumbersComp.reconfigure(ln ? lineNumbers() : []),

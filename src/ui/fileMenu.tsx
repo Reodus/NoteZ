@@ -9,7 +9,7 @@ import {
 import { basename, dirname, Entry, fileKind, ipc, isNotePath, stem } from "../core/ipc";
 import {
   createFolder, createNote, deleteEntry, editorView, moveEntry, openNote, pick, prefs, refreshTree, renameEntry,
-  root, setDialog, setPrefs, setSidebarOpen, setSidebarTab, state, tree, notesList,
+  root, save, isDirty, waitForNoteSaves, allFiles, setDialog, setPrefs, setSidebarOpen, setSidebarTab, state, tree, notesList,
 } from "../core/store";
 import { openPath, showInFolder } from "../core/native";
 import { app, notify } from "../core/app";
@@ -70,7 +70,17 @@ function moveTo(path: string, isDir: boolean) {
 }
 
 async function duplicate(path: string) {
+  const vault = root();
   try {
+    const paths = Object.keys(state.buffers).filter((p) => p === path || p.startsWith(path + "/"));
+    for (const p of paths) {
+      do {
+        await waitForNoteSaves();
+        if (root() !== vault) return;
+        await save(p);
+      } while (root() === vault && isDirty(p));
+    }
+    if (root() !== vault) return;
     const to = await ipc.duplicate(path);
     await refreshTree();
     if (fileKind(to) !== "other" && !to.includes("/" + basename(path) + "/")) void openNote(to);
@@ -83,7 +93,8 @@ async function duplicate(path: string) {
 export function linkTo(path: string): string {
   const note = isNotePath(path);
   const name = note ? stem(path) : basename(path);
-  const clash = note ? notesList().filter((p) => stem(p) === name).length > 1 : false;
+  const clash = (note ? notesList() : allFiles()).filter((p) =>
+    (note ? stem(p) : basename(p)).toLowerCase() === name.toLowerCase()).length > 1;
   const target = clash ? path.replace(/\.md$/, "") : name;
   return `${note ? "" : "!"}[[${target}]]`;
 }

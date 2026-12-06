@@ -169,6 +169,12 @@ pub(super) fn export_docx(state: &AppState, path: String, text: String, blocks: 
 /// its attachments and drawings. Returns warnings.
 pub(super) fn export_markdown(state: &AppState, path: String, text: String, blocks: Vec<RenderedBlock>, output: String) -> Res<Vec<String>> {
     let root = state.root()?;
+    let source = vault::resolve(&root, &path)?;
+    let target = Path::new(&output);
+    if source == target || (target.exists() && source.exists()
+        && same_file::is_same_file(&source, target).map_err(|e| e.to_string())?) {
+        return Err("Choose a destination other than the original note.".into());
+    }
     let map = rendered_blocks(state, &path, &text, blocks);
     let resolve_note = |from: &str, target: &str| -> Option<String> {
         state.with_index(|idx, r| links::Resolver::new(idx, r).resolve(from, target).map(|(p, _)| p)).ok().flatten()
@@ -348,6 +354,33 @@ pub(super) fn reset_theme(state: &AppState, id: String) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::{render_preview, AppState};
+
+    #[test]
+    fn markdown_export_rejects_source_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Source.md");
+        let alias = dir.path().join("Alias.md");
+        std::fs::write(&source, "original").unwrap();
+        std::fs::hard_link(&source, &alias).unwrap();
+        let state = AppState::new(None);
+        crate::dispatch(&state, "open_vault", &serde_json::json!({ "path": dir.path() })).unwrap();
+        for path in [dir.path().join("./Source.md"), alias] {
+            let result = super::export_markdown(&state, "Source.md".into(), "different".into(), vec![], path.to_string_lossy().into());
+            assert!(result.unwrap_err().contains("original note"));
+        }
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "original");
+    }
+
+    #[test]
+    fn cached_preview_keeps_physical_page_sizes() {
+        let state = AppState::new(None);
+        let text = "#set page(width: 350pt, height: 500pt)\nFirst\n#pagebreak()\n#set page(width: 500pt, height: 350pt)\nSecond";
+        let first = render_preview(&state, "size.typ".into(), text.into(), vec![], vec![]).unwrap();
+        assert_eq!(first.preview.widths_pt, [350.0, 500.0]);
+        let cached = render_preview(&state, "size.typ".into(), text.into(), vec![], first.preview.hashes).unwrap();
+        assert_eq!(cached.preview.widths_pt, [350.0, 500.0]);
+        assert!(cached.preview.pages.iter().all(Option::is_none));
+    }
 
     #[test]
     fn concurrent_previews_keep_each_requests_source() {

@@ -10,6 +10,7 @@ import { basename, dirname, Entry, fileKind, ipc, stem } from "../core/ipc";
 import { isDark, notesList, openNote, root, state, prefs, setPrefs, tree, setGraphOpen } from "../core/store";
 import { modalOpen, openMenuAt } from "./primitives";
 import { revealInTree } from "./Sidebar";
+import { app } from "../core/app";
 
 import { t } from "../core/i18n";
 export { graphOpen, setGraphOpen } from "../core/store";
@@ -447,11 +448,16 @@ export default function GraphView() {
     redraw();
   }
 
+  let graphRequest = 0;
   async function loadExtra() {
+    const request = ++graphRequest;
+    const vault = root();
     const ex = [...prefs.excludedFolders];
     const [links, meta] = await Promise.all([ipc.graphLinks(ex).catch(() => [] as [string, string][]), ipc.noteMeta().catch(() => ({}))]);
+    if (request !== graphRequest || root() !== vault) return false;
     data.links = links;
     data.tags = Object.fromEntries(Object.entries(meta).map(([p, m]) => [p, m.tags ?? []]).filter(([, t]) => t.length));
+    return true;
   }
 
   function fit() {
@@ -619,12 +625,18 @@ export default function GraphView() {
   };
 
   onMount(async () => {
+    const refresh = () => void loadExtra().then((ready) => { if (ready) rebuild(); });
+    const off = app.events.on("vault:changed", refresh);
+    const offOpen = app.events.on("vault:opened", refresh);
     const ro = new ResizeObserver(redraw);
     ro.observe(wrap);
     window.addEventListener("mouseup", onUp);
     window.addEventListener("blur", onBlur);
     window.addEventListener("keydown", onKey);
     onCleanup(() => {
+      off();
+      offOpen();
+      graphRequest++;
       ro.disconnect();
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("blur", onBlur);
@@ -633,7 +645,7 @@ export default function GraphView() {
       sim?.stop();
       cancelAnimationFrame(frame);
     });
-    await loadExtra();
+    if (!await loadExtra()) return;
     rebuild();
     sim!.tick(140);
     fit();

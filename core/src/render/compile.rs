@@ -117,6 +117,8 @@ pub struct PreviewDiff {
     pub pages: Vec<Option<String>>,
     /// Content hash of every page, to send back as `known` next time.
     pub hashes: Vec<String>,
+    /// Physical page widths in points, including pages sent by hash only.
+    pub widths_pt: Vec<f64>,
     pub diagnostics: Vec<Diagnostic>,
     pub millis: u128,
 }
@@ -130,6 +132,7 @@ pub fn preview_diff(world: &NoteWorld, map: &SourceMap, known: &[String]) -> Pre
     let opts = SvgOptions::default();
     let mut pages = vec![];
     let mut hashes = vec![];
+    let mut widths_pt = vec![];
     if let Some(d) = doc {
         for p in d.pages() {
             // Hash the SVG, not the page: a page's frames carry source spans,
@@ -138,9 +141,10 @@ pub fn preview_diff(world: &NoteWorld, map: &SourceMap, known: &[String]) -> Pre
             let h = format!("{:032x}", typst::utils::hash128(&svg));
             pages.push(if known.contains(&h) { None } else { Some(svg) });
             hashes.push(h);
+            widths_pt.push(p.frame.width().to_pt());
         }
     }
-    PreviewDiff { pages, hashes, diagnostics, millis: start.elapsed().as_millis() }
+    PreviewDiff { pages, hashes, widths_pt, diagnostics, millis: start.elapsed().as_millis() }
 }
 
 /// The first page as SVG (theme thumbnails).

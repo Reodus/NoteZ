@@ -19,7 +19,7 @@ import { undo, redo, isolateHistory } from "@codemirror/commands";
 import { askText, openMenu, openMenuAt, MenuItem } from "../ui/primitives";
 import { openPath } from "../core/native";
 import { root, state } from "../core/store";
-import { saveFiles } from "./attachments";
+import { insertAttachments } from "./attachments";
 import { getLiveOpts, hydrateImages, hydrateMath, inlineHtml } from "./livepreview";
 import { WRAP_PAIRS } from "./autopair";
 import { ltrRanges, RTL, rtlLine, tableDir } from "./bidi";
@@ -61,30 +61,37 @@ function tableAt(state: EditorState, pos: number): { from: number; to: number } 
 interface Live {
   view: EditorView;
   src: string;
+  prefixes: string[];
   /** Direction forced by an enclosing `:::` block. */
   dir: "rtl" | "ltr" | null;
   cancelColumnDrag?: () => void;
   stopGripMeasure?: () => void;
 }
+const stripTablePrefixes = (src: string, prefixes: string[]) =>
+  src.split("\n").map((line, i) => line.slice(prefixes[i]?.length ?? 0)).join("\n");
+const parseTableSource = (src: string, prefixes: string[]) => parse(stripTablePrefixes(src, prefixes));
+const formatTableSource = (model: Model, prefixes: string[]) =>
+  format(model).split("\n").map((line, i) => (prefixes[i] ?? prefixes.at(-1) ?? "") + line).join("\n");
+
 const live = new WeakMap<HTMLElement, Live>();
 /** The cell whose own input is being written (don't overwrite its text). */
 let writingCell: HTMLElement | null = null;
 
 export class TableWidget extends WidgetType {
-  constructor(readonly src: string, readonly dir: "rtl" | "ltr" | null = null, readonly read = false) {
+  constructor(readonly src: string, readonly dir: "rtl" | "ltr" | null = null, readonly read = false, readonly prefixes: string[] = []) {
     super();
   }
   eq(o: TableWidget) {
-    return o.src === this.src && o.dir === this.dir && o.read === this.read;
+    return o.src === this.src && o.dir === this.dir && o.read === this.read && o.prefixes.join("\n") === this.prefixes.join("\n");
   }
   get estimatedHeight() {
     return 34 + 38 * Math.max(1, this.src.split("\n").length - 1);
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
-    live.set(wrap, { view, src: this.src, dir: this.dir });
+    live.set(wrap, { view, src: this.src, prefixes: this.prefixes, dir: this.dir });
     if (!this.read) wire(wrap);
-    render(wrap, parse(this.src), this.read);
+    render(wrap, parseTableSource(this.src, this.prefixes), this.read);
     return wrap;
   }
   updateDOM(dom: HTMLElement, view: EditorView) {
@@ -94,9 +101,10 @@ export class TableWidget extends WidgetType {
     st.view = view;
     st.src = this.src;
     st.dir = this.dir;
-    const m = parse(this.src);
+    st.prefixes = this.prefixes;
+    const m = parseTableSource(this.src, this.prefixes);
     // Typing can change the direction (e.g. the first Persian words).
-    const dir = tableDir(this.src, this.dir);
+    const dir = tableDir(stripTablePrefixes(this.src, this.prefixes), this.dir);
     dom.querySelectorAll<HTMLElement>(".nz-table-box, table").forEach((e) => (e.dir = dir));
     const table = dom.querySelector("table");
     const sameShape =
@@ -151,7 +159,7 @@ function render(wrap: HTMLElement, m: Model, read = false) {
   wrap.classList.toggle("nz-read-table", read);
   st.stopGripMeasure?.();
   wrap.textContent = "";
-  const dir = tableDir(st.src, st.dir);
+  const dir = tableDir(stripTablePrefixes(st.src, st.prefixes), st.dir);
   const box = el("div", "nz-table-box");
   box.dir = dir;
   const scroll = el("div", "nz-table-scroll");
@@ -434,7 +442,7 @@ function commit(wrap: HTMLElement, m: Model, focus?: { r: number; c: number } | 
   const st = live.get(wrap)!;
   const range = rangeOf(wrap);
   if (!range) return;
-  const text = format(m);
+  const text = formatTableSource(m, st.prefixes);
   const view = st.view;
   if (view.state.sliceDoc(range.from, range.to) !== text) {
     view.dispatch({ changes: { from: range.from, to: range.to, insert: text }, userEvent: "input.table" });
@@ -476,7 +484,7 @@ function enterTable(view: EditorView, dir: "up" | "down" | "left" | "right"): bo
   const wrap = findWrap(view, t.from);
   const st = wrap && live.get(wrap);
   if (!wrap || !st) return false;
-  const m = parse(st.src);
+  const m = parseTableSource(st.src, st.prefixes);
   const lastRow = m.rows.length;
   const lastCol = m.header.length - 1;
   if (dir === "down") focusCell(wrap, 0, 0);
@@ -534,13 +542,13 @@ export function onTableCellFocus(fn: () => void): () => void {
 export function tableCellAlign(): Align | null {
   if (!activeCellEl && cellSel?.wrap.isConnected) {
     const st = live.get(cellSel.wrap);
-    return st ? parse(st.src).aligns[rect(cellSel).c0] ?? "" : null;
+    return st ? parseTableSource(st.src, st.prefixes).aligns[rect(cellSel).c0] ?? "" : null;
   }
   const cell = activeCellEl;
   const wrap = cell?.isConnected ? cell.closest<HTMLElement>(".nz-edit-table") : null;
   const st = wrap && live.get(wrap);
   if (!cell || !st) return null;
-  return parse(st.src).aligns[Number(cell.dataset.c)] ?? "";
+  return parseTableSource(st.src, st.prefixes).aligns[Number(cell.dataset.c)] ?? "";
 }
 
 /** Toolbar alignment inside a table: Markdown aligns whole columns. */
@@ -567,7 +575,7 @@ export function alignTableColumn(a: Align): boolean {
 function edit(wrap: HTMLElement, fn: (m: Model) => { r: number; c: number } | null | void) {
   const st = live.get(wrap);
   if (!st) return;
-  const m = parse(st.src);
+  const m = parseTableSource(st.src, st.prefixes);
   const focus = fn(m);
   commit(wrap, m, focus ?? null);
 }
@@ -590,13 +598,14 @@ function writeCell(cell: HTMLElement) {
   const value = esc(cell.innerText.replace(/\n$/, "").replace(/\n/g, " "));
   const doc = st.view.state.doc;
   const line = doc.line(doc.lineAt(range.from).number + (r === 0 ? 0 : r + 1));
-  const seg = segments(line.text)[c];
+  const prefix = st.prefixes[r === 0 ? 0 : r + 1]?.length ?? 0;
+  const seg = segments(line.text.slice(prefix))[c];
   writingCell = cell;
   try {
     if (seg) {
-      st.view.dispatch({ changes: { from: line.from + seg.from, to: line.from + seg.to, insert: ` ${value} ` }, userEvent: "input.type" });
+      st.view.dispatch({ changes: { from: line.from + prefix + seg.from, to: line.from + prefix + seg.to, insert: ` ${value} ` }, userEvent: "input.type" });
     } else {
-      const m = parse(st.src);
+      const m = parseTableSource(st.src, st.prefixes);
       (r === 0 ? m.header : m.rows[r - 1])[c] = value;
       commit(wrap!, m);
     }
@@ -827,7 +836,7 @@ function wireCellSelection(wrap: HTMLElement) {
     } else if (e.key.startsWith("Arrow") && e.shiftKey) {
       e.preventDefault();
       const st = live.get(wrap)!;
-      const m = parse(st.src);
+      const m = parseTableSource(st.src, st.prefixes);
       const rtl = (wrap.querySelector("table") as HTMLElement | null)?.dir === "rtl";
       const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, rtl ? 1 : -1], ArrowRight: [0, rtl ? -1 : 1] }[e.key] ?? [0, 0];
       const r = Math.max(0, Math.min(m.rows.length, s.r1 + d[0]));
@@ -839,7 +848,8 @@ function wireCellSelection(wrap: HTMLElement) {
       focusCell(wrap, s.r1, s.c1);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      const m = parse(live.get(wrap)!.src);
+      const st = live.get(wrap)!;
+      const m = parseTableSource(st.src, st.prefixes);
       selectCells(wrap, 0, 0, m.rows.length, m.header.length - 1);
     } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
       e.preventDefault();
@@ -859,7 +869,7 @@ function wireCellSelection(wrap: HTMLElement) {
     const st = live.get(wrap);
     if (!st) return;
     e.preventDefault();
-    const sub = selectedModel(parse(st.src), cellSel);
+    const sub = selectedModel(parseTableSource(st.src, st.prefixes), cellSel);
     const rows = [sub.header, ...sub.rows];
     e.clipboardData?.setData("text/plain", format(sub));
     e.clipboardData?.setData(
@@ -965,7 +975,7 @@ function wire(wrap: HTMLElement) {
     if (!(next as HTMLElement | null)?.classList?.contains("nz-cell")) setCurrentCell(null);
     if (!next || !wrap.contains(next)) {
       const st = live.get(wrap);
-      if (st && wrap.isConnected) queueMicrotask(() => wrap.isConnected && commit(wrap, parse(st.src)));
+      if (st && wrap.isConnected) queueMicrotask(() => wrap.isConnected && commit(wrap, parseTableSource(st.src, st.prefixes)));
     }
   });
 
@@ -1081,7 +1091,7 @@ function wire(wrap: HTMLElement) {
     const close = WRAP_PAIRS[e.key];
     if (close && !e.altKey && wrapCellSelection(cell, e.key, close)) return handled();
 
-    const m = parse(st.src);
+    const m = parseTableSource(st.src, st.prefixes);
     const r = Number(cell.dataset.r);
     const c = Number(cell.dataset.c);
     const nRows = m.rows.length + 1; // incl. header
@@ -1142,7 +1152,7 @@ function wire(wrap: HTMLElement) {
       selectImage(wrap, cell, img);
       return openMenu(e, imageMenu(wrap, cell, imgIndex(cell, img)));
     }
-    const m0 = parse(st.src);
+    const m0 = parseTableSource(st.src, st.prefixes);
     const body = r - 1; // body row index (-1 = header)
     // Right-click inside a selected range acts on the whole range.
     let sr = cellSel?.wrap === wrap ? rect(cellSel) : null;
@@ -1351,17 +1361,17 @@ function imagesFromHtml(html: string): string {
   return out.join(" ");
 }
 
-async function addFilesToCell(wrap: HTMLElement, cell: HTMLElement, files: File[]) {
-  const links = (await saveFiles(files)).map(esc).join(" ");
-  if (!links || !wrap.isConnected) return;
-  if (document.activeElement === cell && cell.classList.contains("editing")) {
-    document.execCommand("insertText", false, links);
-    return;
-  }
-  edit(wrap, (m) => {
-    const raw = cellText(m, cell);
-    setCellText(m, cell, raw ? `${raw} ${links}` : links);
-  });
+function addFilesToCell(wrap: HTMLElement, cell: HTMLElement, files: File[]) {
+  const st = live.get(wrap), range = rangeOf(wrap);
+  if (!st || !range) return;
+  const doc = st.view.state.doc;
+  const row = Number(cell.dataset.r);
+  const line = doc.line(doc.lineAt(range.from).number + (row === 0 ? 0 : row + 1));
+  const prefix = st.prefixes[row === 0 ? 0 : row + 1]?.length ?? 0;
+  const seg = segments(line.text.slice(prefix))[Number(cell.dataset.c)];
+  if (!seg) return;
+  insertAttachments(st.view, files, line.from + prefix + seg.from, line.from + prefix + seg.to,
+    (links, raw) => ` ${[raw.trim(), ...links.map(esc)].filter(Boolean).join(" ")} `);
 }
 
 function insertCol(m: Model, at: number) {
@@ -1374,20 +1384,20 @@ function moveColumn(wrap: HTMLElement, from: number, to: number, focus = focused
   const st = live.get(wrap);
   const range = rangeOf(wrap);
   if (!st || !range || st.view.state.sliceDoc(range.from, range.to) !== st.src || from === to) return;
-  const m = parse(st.src);
+  const m = parseTableSource(st.src, st.prefixes);
   const order = m.header.map((_, c) => c);
   if (from < 0 || to < 0 || from >= order.length || to >= order.length) return;
   order.splice(to, 0, order.splice(from, 1)[0]);
-  const text = format({
+  const text = formatTableSource({
     header: order.map((c) => m.header[c]),
     aligns: order.map((c) => m.aligns[c]),
     rows: m.rows.map((row) => order.map((c) => row[c])),
-  });
+  }, st.prefixes);
   if (cellSel?.wrap === wrap) setCellSel(null);
   const view = st.view;
   view.dispatch({
     changes: { ...range, insert: text },
-    annotations: [isolateHistory.of("full"), movedRanges.of(columnRanges(st.src, text, range.from, order))],
+    annotations: [isolateHistory.of("full"), movedRanges.of(columnRanges(st.src, text, range.from, order, st.prefixes))],
     userEvent: "move.table.column",
   });
   if (focus) focusCell(findWrap(view, range.from) ?? wrap, focus.r, order.indexOf(focus.c));

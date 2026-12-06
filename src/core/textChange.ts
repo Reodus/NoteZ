@@ -6,3 +6,15 @@ export function textChange(before: string, after: string) {
   while (suffix < before.length - from && suffix < after.length - from && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
   return { from, to: before.length - suffix, insert: after.slice(from, after.length - suffix) };
 }
+
+/** Rebase a range only if the differing span did not touch it. */
+export function mapUnchangedRange(before: string, after: string, from: number, to: number) {
+  if (before === after) return { from, to };
+  const change = textChange(before, after);
+  if (change.to <= from) {
+    const shift = change.insert.length - (change.to - change.from);
+    return { from: from + shift, to: to + shift };
+  }
+  if (change.from >= to) return { from, to };
+  return null;
+}

@@ -2,6 +2,7 @@ import { createEffect, createMemo, on, onCleanup, onMount, Show, Switch, Match }
 import { initUpdates } from "./core/updates";
 import { Copy, Minimize2 } from "lucide-solid";
 import { app, notify } from "./core/app";
+import { closeBaseDrafts } from "./core/baseDrafts";
 import {
   root, prefs, isDark, openVault, openNote, openOsPath, dialog, setDialog, sidebarOpen, saveAll, state, vaultChanging,
   focusMode, setFocusMode, viewLayout, activeThemeKey, refreshActiveTheme, compactWorkspace, compactPanel, setCompactPanel, rightPanelOpen, readingTypst, documentPreviewOpen,
@@ -151,7 +152,10 @@ export default function App() {
     }
     app.commands.handleKey(e);
   };
-  onCleanup(onSaveRequest(saveAll));
+  onCleanup(onSaveRequest(async () => {
+    if (!await closeBaseDrafts(root())) throw new Error("Close cancelled");
+    await saveAll();
+  }));
 
   onMount(async () => {
     window.addEventListener("keydown", onKey);
@@ -183,7 +187,7 @@ export default function App() {
   return (
     <>
       <Show when={root()} fallback={<Welcome />}>
-        <div class="shell" inert={vaultChanging()} classList={{ focus: focusMode(), "compact-workspace": compactWorkspace() }}>
+        <div class="shell" inert={vaultChanging() || dialog()?.kind === "palette" || dialog()?.kind === "pick"} classList={{ focus: focusMode(), "compact-workspace": compactWorkspace() }}>
           <Show when={!focusMode()}>
             <WorkspaceRail />
           </Show>

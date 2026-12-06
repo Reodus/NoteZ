@@ -2825,6 +2825,16 @@ input[type="range"] {
   font-weight: 700;
   text-align: center;
 }
+.cm-nz-lp-number { display: inline-block; margin-inline-end: .4em; }
+.cm-nz-sup, .cm-nz-sub { font-size: .75em; line-height: 0; }
+.cm-nz-sup { vertical-align: super; }
+.cm-nz-sub { vertical-align: sub; }
+.cm-nz-underline { text-decoration: underline; }
+.cm-nz-span-direction { unicode-bidi: isolate; }
+.editor .cm-nz-quote:is(.cm-nz-list-item, .cm-nz-list-continuation),
+.editor .cm-nz-callout:is(.cm-nz-list-item, .cm-nz-list-continuation) {
+  padding-inline-start: calc(14px + var(--list-prefix) + 2px - var(--list-continuation)) !important;
+}
 .editor .cm-line:is(.cm-nz-list-item, .cm-nz-list-continuation) {
   --list-prefix: var(--list-prefix-source);
   padding-inline-start: calc(var(--list-prefix) + 2px - var(--list-continuation));

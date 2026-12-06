@@ -9,7 +9,7 @@ import {
 } from "lucide-solid";
 import { ipc, basename, stem } from "../core/ipc";
 import { app, notify } from "../core/app";
-import { allFiles, openNote, pdfJump, prefs } from "../core/store";
+import { allFiles, openNote, pdfJump, setPdfJump, prefs, root } from "../core/store";
 
 import { t } from "../core/i18n";
 import { modalOpen } from "./primitives";
@@ -80,6 +80,8 @@ function loadPdfjs() {
 // ------------------------------------------------------------------ view
 
 export default function PdfView(props: { path: string; url: string }) {
+  const pageKey = `nz-pdf-page:${JSON.stringify([root(), props.path])}`;
+  let surface!: HTMLDivElement;
   let container!: HTMLDivElement;
   let viewerEl!: HTMLDivElement;
   let viewer: Viewer = null;
@@ -396,6 +398,7 @@ export default function PdfView(props: { path: string; url: string }) {
     const a = j.annotation ? anns().find((x) => x.id === j.annotation) : undefined;
     if (a) reveal(a);
     else if (j.page) goTo(j.page);
+    if (pdfJump() === j) setPdfJump(null);
   };
   createEffect(on(pdfJump, applyJump, { defer: true }));
 
@@ -434,9 +437,10 @@ export default function PdfView(props: { path: string; url: string }) {
       eventBus.on("scalechanging", (e: any) => (fit = e.presetValue === "page-width"));
       eventBus.on("pagesinit", () => {
         if (!container.isConnected || !container.offsetParent) return;
+        let last = 0;
+        try { last = Number(localStorage.getItem(pageKey) || 0); } catch { /* storage unavailable */ }
         viewer.currentScaleValue = "page-width";
         setPages(doc.numPages);
-        const last = Number(localStorage.getItem(`nz-pdf-page:${props.path}`) || 0);
         const j = pdfJump();
         if (j && j.path === props.path) applyJump();
         else if (last > 1) goTo(last);
@@ -445,7 +449,7 @@ export default function PdfView(props: { path: string; url: string }) {
       eventBus.on("pagechanging", (e: any) => {
         setPage(e.pageNumber);
         try {
-          localStorage.setItem(`nz-pdf-page:${props.path}`, String(e.pageNumber));
+          localStorage.setItem(pageKey, String(e.pageNumber));
         } catch {
           /* private mode */
         }
@@ -482,7 +486,7 @@ export default function PdfView(props: { path: string; url: string }) {
 
   // keyboard: Ctrl+F find, Delete removes the selected annotation, tools by letter
   const onKey = (e: KeyboardEvent) => {
-    if (!container?.isConnected || container.offsetParent === null) return;
+    if (!container?.isConnected || container.offsetParent === null || !surface.contains(document.activeElement)) return;
     // A dialog or menu over the PDF has the keyboard (and Esc closes it, not the tool).
     if (e.defaultPrevented || modalOpen()) return;
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, [contenteditable]");
@@ -553,7 +557,7 @@ export default function PdfView(props: { path: string; url: string }) {
   );
 
   return (
-    <div class="nz-pdf">
+    <div class="nz-pdf" ref={surface}>
       <div class="nz-pdf-bar">
         <Tool t="select" title={t("Select text (V)")}><MousePointer2 size={15} /></Tool>
         <Tool t="pan" title={t("Pan page")}><Hand size={15} /></Tool>
@@ -589,7 +593,7 @@ export default function PdfView(props: { path: string; url: string }) {
       </Show>
       <div class="nz-pdf-main">
         <div class="nz-pdf-stage">
-          <div ref={container} class={`nz-pdf-scroll tool-${tool()}`} onPointerDown={startPan} onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp}
+          <div ref={container} tabindex="0" class={`nz-pdf-scroll tool-${tool()}`} onPointerDown={startPan} onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp}
             onWheel={(e) => {
               if (!e.ctrlKey) return;
               e.preventDefault();

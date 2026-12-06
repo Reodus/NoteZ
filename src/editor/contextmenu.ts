@@ -15,6 +15,7 @@ import {
 } from "./format";
 import { syntaxTree } from "@codemirror/language";
 import { CALLOUTS } from "./livepreview";
+import { selectedListItems, setListDirection } from "./listLayout";
 
 import { app } from "../core/app";
 const appCommentsEnabled = () => app.commands.has("comments.add");
@@ -78,12 +79,16 @@ function clearFormatting(view: EditorView) {
 
 export async function clipboard(view: EditorView, op: "cut" | "copy" | "paste" | "plain") {
   view.focus();
-  const { from, to } = view.state.selection.main;
+  const start = view.state;
+  const vault = root(), path = state.active;
+  const { from, to } = start.selection.main;
+  const current = () => root() === vault && state.active === path && view.dom.isConnected &&
+    view.state.doc === start.doc && view.state.selection.eq(start.selection) && !view.state.readOnly;
   if (op === "copy" || op === "cut") {
     const native = view.state.readOnly ? window.getSelection() : null;
     const visible = native?.anchorNode && view.contentDOM.contains(native.anchorNode) ? native.toString() : "";
     await navigator.clipboard.writeText(visible || view.state.sliceDoc(from, to));
-    if (op === "cut") view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+    if (op === "cut" && current()) view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
     return;
   }
   if (op === "paste") {
@@ -91,6 +96,7 @@ export async function clipboard(view: EditorView, op: "cut" | "copy" | "paste" |
     if (document.execCommand("paste")) return;
   }
   const text = await navigator.clipboard.readText();
+  if (!current()) return;
   view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.paste" });
 }
 
@@ -165,6 +171,14 @@ function buildMenu(view: EditorView, pos: number, openLink: (target: string, mar
   if (!typ) fmt.push({ label: t("Highlight"), run: () => wrapSel(view, "==") }, { label: t("Inline math"), run: () => insertMath(view, false) });
   if (!typ && !sel.empty) fmt.push({ label: t("Clear formatting"), run: () => clearFormatting(view) });
   items.push({ label: t("Format"), run: () => {}, items: fmt });
+  if (!typ && selectedListItems(view.state).length) items.push({
+    label: t("List item direction"), run: () => {},
+    items: [
+      { label: t("Automatic direction"), run: () => setListDirection(view, null) },
+      { label: t("Right to left"), run: () => setListDirection(view, "rtl") },
+      { label: t("Left to right"), run: () => setListDirection(view, "ltr") },
+    ],
+  });
 
   const style = (s: BlockStyle) => () => setBlockStyle(view, s);
   items.push({

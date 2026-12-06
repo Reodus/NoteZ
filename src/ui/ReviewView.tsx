@@ -13,9 +13,11 @@ import { srsSettings } from "../core/srs";
 
 import { t, tn, num } from "../core/i18n";
 /** Markdown (with $math$, images, ==marks==) into `el`. */
-async function renderInto(el: HTMLElement, md: string) {
-  el.innerHTML = await previewHtml(md);
-  hydrateImages(el);
+async function renderInto(el: HTMLElement, md: string, path: string, current: () => boolean) {
+  const html = await previewHtml(md);
+  if (!current()) return;
+  el.innerHTML = html;
+  hydrateImages(el, path);
   el.querySelectorAll<HTMLElement>("span.math").forEach((m) => {
     try {
       katex.render(m.textContent ?? "", m, { displayMode: m.classList.contains("math-display"), throwOnError: false, output: "html" });
@@ -23,17 +25,27 @@ async function renderInto(el: HTMLElement, md: string) {
       /* left as text */
     }
   });
-  el.querySelectorAll<HTMLElement>("[data-target]").forEach((a) =>
-    a.addEventListener("click", () => {
+  el.querySelectorAll<HTMLElement>("[data-target], a[href]").forEach((a) =>
+    a.addEventListener("click", (e) => {
+      const target = a.dataset.target ?? a.getAttribute("href");
+      if (!target) return;
+      e.preventDefault();
       setDialog(null);
-      void import("../editor/Editor").then((m) => m.openLinkTarget(a.dataset.target!));
+      void import("../editor/Editor").then((m) => m.openLinkTarget(target, !a.dataset.target, path));
     }),
   );
 }
 
-function CardFace(props: { md: string; class?: string }) {
+function CardFace(props: { md: string; path: string; class?: string }) {
   let el!: HTMLDivElement;
-  createEffect(on(() => props.md, (md) => void renderInto(el, md)));
+  let version = 0;
+  onCleanup(() => version++);
+  createEffect(on([() => props.md, () => props.path], ([md, path]) => {
+    const id = ++version;
+    void renderInto(el, md, path, () => id === version).catch((e) => {
+      if (id === version) notify(String(e), "error");
+    });
+  }));
   return <div ref={el} class={`srs-face ${props.class ?? ""}`} dir="auto" />;
 }
 
@@ -88,18 +100,26 @@ function Session(props: { deck: string | null; onDone: () => void }) {
     }
   };
   const back = async () => {
-    const u = undo.pop();
-    setCanUndo(undo.length > 0);
-    if (!u) return;
-    await ipc.srsRestore(u.card.id, u.prev);
-    if (u.prev) sched.set(u.card.id, u.prev);
-    else sched.delete(u.card.id);
-    setDone((n) => Math.max(0, n - 1));
-    await load();
-    // the undone card first, answer hidden
-    setQueue((q) => [u.card, ...q.filter((x) => x.id !== u.card.id)]);
-    setShown(false);
-    app.events.emit("srs:changed", undefined);
+    const u = undo.at(-1);
+    if (!u || busy()) return;
+    setBusy(true);
+    try {
+      await ipc.srsRestore(u.card.id, u.prev);
+      undo.pop();
+      setCanUndo(undo.length > 0);
+      if (u.prev) sched.set(u.card.id, u.prev);
+      else sched.delete(u.card.id);
+      setDone((n) => Math.max(0, n - 1));
+      setShown(false);
+      try { await load(); } finally {
+        setQueue((q) => [u.card, ...q.filter((x) => x.id !== u.card.id)]);
+        app.events.emit("srs:changed", undefined);
+      }
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setBusy(false);
+    }
   };
   const edit = () => {
     const c = card();
@@ -111,6 +131,7 @@ function Session(props: { deck: string | null; onDone: () => void }) {
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || (e.target as HTMLElement)?.closest?.("input, textarea, .context-menu")) return;
     if (e.key === " " || e.key === "Enter") {
+      if ((e.target as HTMLElement)?.closest?.("button, a, select, [role=button], [contenteditable]")) return;
       e.preventDefault();
       if (!shown()) setShown(true);
       else void grade(3);
@@ -142,7 +163,7 @@ function Session(props: { deck: string | null; onDone: () => void }) {
         <span class="srs-counts" title={t("New · learning · due")}>
           <span class="n">{counts().new}</span> <span class="l">{counts().learn}</span> <span class="d">{counts().due}</span>
         </span>
-        <button class="btn small icon" title={t("Undo (U)")} disabled={!canUndo()} onClick={() => void back()}><Undo2 size={14} /></button>
+        <button class="btn small icon" title={t("Undo (U)")} disabled={!canUndo() || busy()} onClick={() => void back()}><Undo2 size={14} /></button>
       </div>
       <Show when={loaded()} fallback={<div class="srs-empty">{t("Loading…")}</div>}>
         <Show when={card()} fallback={
@@ -159,10 +180,10 @@ function Session(props: { deck: string | null; onDone: () => void }) {
                   <span class="srs-kind">{c().state === 0 ? t("New") : c().state === 2 ? t("Review") : t("Learning")}</span>
                   <a class="srs-source" title={t("Open the note (E)")} onClick={edit}><Pencil size={12} /> {stem(c().path)}</a>
                 </div>
-                <CardFace md={c().front} />
+                <CardFace md={c().front} path={c().path} />
                 <Show when={shown()}>
                   <hr class="srs-divider" />
-                  <CardFace md={c().back} class="back" />
+                  <CardFace md={c().back} path={c().path} class="back" />
                 </Show>
               </div>
               <div class="srs-actions">

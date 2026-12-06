@@ -61,6 +61,7 @@ export default function HelpView(props: { doc?: string; anchor?: string; onClose
   // After rendering: give headings their anchors, then scroll.
   createEffect(() => {
     if (!html()) return;
+    const a = anchor();
     queueMicrotask(() => {
       const seen = new Map<string, number>();
       for (const h of body.querySelectorAll<HTMLElement>("h1, h2, h3, h4")) {
@@ -71,7 +72,6 @@ export default function HelpView(props: { doc?: string; anchor?: string; onClose
         h.id = id;
       }
       for (const el of body.querySelectorAll<HTMLElement>("p, li, td, th, h1, h2, h3, h4, blockquote")) el.dir = "auto";
-      const a = anchor();
       const target = a ? body.querySelector(`[id="${CSS.escape(a)}"]`) : null;
       if (target) target.scrollIntoView({ block: "start" });
       else body.scrollTop = 0;

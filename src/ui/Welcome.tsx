@@ -4,7 +4,7 @@ import { FolderOpen, FolderPlus, Clock, X, FileText, Sparkles, Languages, PenToo
 import { prefs, setPrefs, openVault } from "../core/store";
 import { ipc } from "../core/ipc";
 import { notify } from "../core/app";
-import { ask } from "../core/native";
+import { ask, inspectPath } from "../core/native";
 
 /** First note of a new vault: shows mixed scripts, a chart and the Help docs. */
 const WELCOME_NOTE = `---
@@ -46,18 +46,18 @@ async function createVault() {
   const picked = await pickFolder({ directory: true, title: t("Choose an (empty) folder for the new vault") });
   if (typeof picked !== "string") return;
   try {
-    await ipc.openVault(picked);
+    const { entries } = await inspectPath(picked, null, true);
     // A folder that already has files is opened as it is, without a welcome note — say so first.
-    const entries = await ipc.tree().catch(() => []);
-    if (entries.length) {
+    if (entries) {
       const ok = await ask(
-        tn(entries.length, "This folder is not empty ({n} item). Open it as a vault as it is? No welcome note is added.", "This folder is not empty ({n} items). Open it as a vault as it is? No welcome note is added."),
+        tn(entries, "This folder is not empty ({n} item). Open it as a vault as it is? No welcome note is added.", "This folder is not empty ({n} items). Open it as a vault as it is? No welcome note is added."),
         { title: t("Create vault"), kind: "warning", okLabel: t("Open as vault"), cancelLabel: t("Cancel") },
       );
       if (!ok) return;
-    }
-    const notes = await ipc.notes();
-    if (!notes.length) {
+    } else {
+      await ipc.openVault(picked);
+      if ((await inspectPath(picked, null, true)).entries !== 0) throw new Error(t("The folder is no longer empty."));
+      await ipc.createNote("Welcome.md");
       await ipc.write(
         "Welcome.md",
         WELCOME_NOTE,

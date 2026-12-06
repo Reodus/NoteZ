@@ -6,6 +6,7 @@ import { ipc } from "../core/ipc";
 import { notify } from "../core/app";
 import { registerSaveParticipant } from "../core/saveParticipants";
 import { applyText } from "../core/blocks";
+import { mapUnchangedRange } from "../core/textChange";
 import { prefs, state, root } from "../core/store";
 import { formatDate } from "../plugins/templates";
 import { linkTo } from "../ui/fileMenu";
@@ -59,17 +60,19 @@ async function bytesB64(file: File): Promise<string> {
 }
 
 /** Copy `files` into the vault's attachment folder; returns the links to insert. */
-export async function saveFiles(files: File[]): Promise<string[]> {
-  const note = state.active;
+async function saveFiles(files: File[], note: string, vault: string): Promise<string[]> {
   const dir = attachmentDir(note);
   const links: string[] = [];
   for (const f of files) {
     try {
+      if (root() !== vault) break;
       const src = pathForFile(f);
       const ext = (f.type.split("/")[1] ?? "png").replace("jpeg", "jpg").replace("svg+xml", "svg");
+      const data = src ? null : await bytesB64(f);
+      if (root() !== vault) break;
       const saved = src
         ? await ipc.importAttachment(src, dir)
-        : await ipc.saveAttachment(f.name && f.name !== "image.png" ? f.name : pastedName(note, ext), await bytesB64(f), dir);
+        : await ipc.saveAttachment(f.name && f.name !== "image.png" ? f.name : pastedName(note, ext), data!, dir);
       links.push(linkFor(saved, !!note?.endsWith(".typ")));
     } catch (e) {
       notify(t("Could not add {x}: {error}", { x: f.name || "file", error: e }), "error");
@@ -79,19 +82,27 @@ export async function saveFiles(files: File[]): Promise<string[]> {
 }
 
 /** Store `files` in the vault and insert links at `pos`. */
-function insertFiles(view: EditorView, files: File[], pos: number, to = pos) {
+export function insertAttachments(view: EditorView, files: File[], from: number, to: number,
+  replacement: (links: string[], selected: string) => string) {
   const note = state.active, vault = root();
-  if (!note) return;
-  const selected = view.state.sliceDoc(pos, to);
+  const buffer = note ? state.buffers[note] : undefined;
+  if (!note || !vault || !buffer) return;
+  const before = view.state.doc.toString();
+  const selected = before.slice(from, to);
   const operation = (async () => {
-    const links = await saveFiles(files);
-    if (!links.length || root() !== vault || !state.buffers[note]) return;
-    const current = state.buffers[note].content, insert = links.join("\n");
-    const at = Math.min(pos, current.length);
-    // Never delete unrelated edits made while the attachment was importing.
-    const end = current.slice(at, to) === selected ? to : at;
-    applyText(note, current.slice(0, at) + insert + current.slice(end));
-    if (state.active === note) view.focus();
+    const links = await saveFiles(files, note, vault);
+    if (!links.length) return;
+    const current = buffer.content.replace(/\r\n?/g, "\n");
+    const range = root() === vault && state.buffers[note] === buffer &&
+      !(state.active === note && view.state.readOnly) && mapUnchangedRange(before, current, from, to);
+    if (!range) {
+      notify(t("Attachment saved, but its insertion point changed."), "error", {
+        label: t("Copy link"), run: () => navigator.clipboard.writeText(links.join("\n")),
+      }, 0);
+      return;
+    }
+    const next = current.slice(0, range.from) + replacement(links, selected) + current.slice(range.to);
+    applyText(note, buffer.content.includes("\r\n") ? next.replace(/\n/g, "\r\n") : next, "input.paste");
   })();
   const unregister = registerSaveParticipant(() => operation);
   void operation.finally(unregister).catch(e => notify(String(e), "error"));
@@ -118,7 +129,7 @@ export const attachmentDrop = [attachmentTarget, EditorView.domEventHandlers({
     if (!files.length) return false;
     e.preventDefault();
     const { from, to } = view.state.selection.main;
-    insertFiles(view, files, from, to);
+    insertAttachments(view, files, from, to, (links) => links.join("\n"));
     return true;
   },
   drop(e, view) {
@@ -136,7 +147,7 @@ export const attachmentDrop = [attachmentTarget, EditorView.domEventHandlers({
     if (!files.length) return false;
     e.preventDefault();
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.selection.main.head;
-    insertFiles(view, files, pos);
+    insertAttachments(view, files, pos, pos, (links) => links.join("\n"));
     return true;
   },
 })];

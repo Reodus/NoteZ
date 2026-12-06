@@ -27,12 +27,15 @@ export const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\
 const RTL_LANGS = new Set(["ar", "fa", "ur", "ps", "sd", "ug", "ku", "ckb", "syr", "dv", "nqo", "ks", "bal", "prs", "pnb", "arc", "sam", "mzn", "glk", "lrc", "azb"]);
 /** Is `lang` (an ISO 639 code, optionally with a region) right-to-left? */
 export const isRtlLang = (lang: string) => RTL_LANGS.has(lang.split(/[-_]/)[0].toLowerCase());
+export function languageDirection(lang: string | undefined) {
+  if (!lang || !/^[a-z]{2,3}(?:[-_][a-z0-9]+)*$/i.test(lang)) return undefined;
+  return isRtlLang(lang) ? "rtl" : "ltr";
+}
 
 /** Direction of the first strong character of `text`, if any. */
 function firstStrong(text: string): "rtl" | "ltr" | null {
   for (const c of text) {
-    if (RTL.test(c)) return "rtl";
-    if (/\p{L}/u.test(c)) return "ltr";
+    if (/\p{L}/u.test(c)) return RTL.test(c) ? "rtl" : "ltr";
   }
   return null;
 }
@@ -49,7 +52,7 @@ export function rtlLine(text: string): boolean {
       prev = null;
       continue;
     }
-    const d = RTL.test(c) ? "rtl" : /\p{L}/u.test(c) ? "ltr" : null;
+    const d = /\p{L}/u.test(c) ? (RTL.test(c) ? "rtl" : "ltr") : null;
     if (d && d !== prev) {
       if (d === "rtl") rtl++;
       else ltr++;
@@ -111,7 +114,7 @@ export function markdownDivs(doc: Lines, last = doc.lines ?? 0) {
     if (open) {
       const attrs = parseAttrs(open[1]);
       const direction: MarkdownDiv["direction"] = attrs.dir === "rtl" || attrs.dir === "ltr" ? attrs.dir
-        : attrs.lang ? (isRtlLang(attrs.lang) ? "rtl" : "ltr") : current?.direction ?? null;
+        : languageDirection(attrs.lang) ?? current?.direction ?? null;
       const div = { open: n, close: null, attrs, effective: { ...current?.effective, ...attrs }, direction, parent: current };
       stack.push(div);
       at[n] = div;
@@ -154,4 +157,14 @@ export function tableDir(src: string, explicit: "rtl" | "ltr" | null = null): "r
     .replace(/\]\{[^}]*\}/g, "]") // [text]{attrs} → text
     .replace(/<[^>]+>|\[\^[^\]]*\]/g, " "); // html tags, footnote refs
   return rtlLine(prose.replace(/[|\n]/g, " ")) ? "rtl" : "ltr";
+}
+
+/** Visible prose that can determine a list item's direction. */
+export function listProse(src: string): string {
+  return src
+    .replace(/<!--[^\n]*?-->|%%[\s\S]*?%%|(`+)[^\n]*?\1/g, " ")
+    .replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, "$2")
+    .replace(/\]\([^)]*\)|\]\{[^}]*\}/g, "]")
+    .replace(/<?(?:https?:\/\/|www\.)[^\s<>]+>?|<[^>]+>|\[\^[^\]]*\]|\[[ xX]\]/g, " ");
 }

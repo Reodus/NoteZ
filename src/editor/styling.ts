@@ -2,11 +2,13 @@
 // sizes/colors/fonts from the theme, `::: {align=…}` blocks aligned,
 // `[text]{color=…}` spans colored — while staying plain text underneath.
 import { RangeSetBuilder, StateEffect, StateField, EditorState, Extension } from "@codemirror/state";
-import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
+import { Decoration, DecorationSet, Direction, EditorView } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import type { Theme, TextStyle } from "../core/ipc";
-import { markdownDivs, parseAttrs } from "./dirrules";
+import { languageDirection, markdownDivs, parseAttrs } from "./dirrules";
+import { frontmatterRange } from "../core/frontmatter";
 
 export const markdownHighlight = HighlightStyle.define([
   { tag: t.heading, fontWeight: "inherit" },
@@ -84,7 +86,7 @@ const STYLED_TEXT = Decoration.mark({ class: "cm-nz-styled-text" });
 
 const SYNTAX = Decoration.mark({ class: "cm-nz-syntax" });
 
-function spanStyle(attrs: Record<string, string>): string {
+export function spanStyle(attrs: Record<string, string>): string {
   const css: string[] = [];
   if (attrs.color) css.push(`color:${attrs.color}`);
   if (attrs.font) css.push(`font-family:"${attrs.font}",var(--font-editor)`);
@@ -97,15 +99,31 @@ function spanStyle(attrs: Record<string, string>): string {
   if ("strike" in attrs) css.push("text-decoration:line-through");
   if ("bold" in attrs) css.push("font-weight:700");
   if ("italic" in attrs) css.push("font-style:italic");
+  if (/^(left|right|center|start|end)$/.test(attrs.align ?? "")) css.push(`display:block;text-align:${attrs.align}`);
+  if (/^[1-9]00$/.test(attrs.weight ?? "")) css.push(`font-weight:${attrs.weight}`);
   return css.join(";");
 }
 
-function build(state: EditorState, typstMode: boolean): DecorationSet {
+export function spanDirection(attrs: Record<string, string>) {
+  if (attrs.dir === "rtl" || attrs.dir === "ltr") return attrs.dir;
+  return languageDirection(attrs.lang);
+}
+
+function build(state: EditorState, typstMode: boolean) {
   const b = new RangeSetBuilder<Decoration>();
+  const isolates = new RangeSetBuilder<Decoration>();
   const doc = state.doc;
   const divs = typstMode ? null : markdownDivs(doc);
+  const setextHeadings = new Map<number, string>();
+  if (!typstMode) syntaxTree(state).iterate({
+    enter(node) {
+      const heading = /^SetextHeading([12])$/.exec(node.name);
+      if (heading) setextHeadings.set(doc.lineAt(node.from).number, heading[1]);
+    },
+  });
   let inFence = false;
-  let inFrontmatter = doc.lines > 0 && doc.line(1).text === "---" && !typstMode;
+  const fm = !typstMode && frontmatterRange(doc.toString());
+  const fmEnd = fm ? doc.lineAt(fm.to).number : 0;
 
   for (let i = 1; i <= doc.lines; i++) {
     const line = doc.line(i);
@@ -114,10 +132,9 @@ function build(state: EditorState, typstMode: boolean): DecorationSet {
       if (line.length) b.add(line.from, line.to, STYLED_TEXT);
     };
 
-    if (inFrontmatter) {
+    if (i <= fmEnd) {
       b.add(line.from, line.from, lineDeco("cm-nz-frontmatter"));
       styledText();
-      if (i > 1 && (text === "---" || text === "...")) inFrontmatter = false;
       continue;
     }
     if (/^\s*(```|~~~)/.test(text)) {
@@ -148,7 +165,8 @@ function build(state: EditorState, typstMode: boolean): DecorationSet {
     const classes: string[] = [];
     const style: string[] = [];
     const h = /^(#{1,6})\s/.exec(text);
-    if (h) classes.push("cm-nz-h", `cm-nz-h${h[1].length}`);
+    const setext = setextHeadings.get(i);
+    if (h || setext) classes.push("cm-nz-h", `cm-nz-h${h ? h[1].length : setext}`);
     else if (/^>\s?/.test(text)) classes.push("cm-nz-quote");
     if (merged.align) style.push(`text-align:${merged.align === "justify" ? "justify" : merged.align}`);
     if (merged.color) style.push(`color:${merged.color}`);
@@ -159,7 +177,7 @@ function build(state: EditorState, typstMode: boolean): DecorationSet {
     if (div) classes.push("cm-nz-in-div");
     if (classes.length || Object.keys(attrs).length) b.add(line.from, line.from, lineDeco(classes.join(" "), attrs));
 
-    if (h || merged.font) styledText();
+    if (h || setext || merged.font) styledText();
 
     // Inline spans: [text]{attrs}
     const re = /\[([^\]]*)\]\{([^}]*)\}/g;
@@ -170,12 +188,21 @@ function build(state: EditorState, typstMode: boolean): DecorationSet {
       const innerTo = innerFrom + m[1].length;
       const end = start + m[0].length;
       b.add(start, innerFrom, SYNTAX);
-      const css = spanStyle(parseAttrs(m[2]));
-      if (css && innerTo > innerFrom) b.add(innerFrom, innerTo, Decoration.mark({ class: "cm-nz-span", attributes: { style: css } }));
+      const span = parseAttrs(m[2]);
+      const style = spanStyle(span), dir = spanDirection(span);
+      if ((style || dir || span.lang) && innerTo > innerFrom) {
+        const mark = Decoration.mark({
+          class: `cm-nz-span${dir ? " cm-nz-span-direction" : ""}`,
+          bidiIsolate: dir === "rtl" ? Direction.RTL : dir === "ltr" ? Direction.LTR : undefined,
+          attributes: { style, ...(dir ? { dir } : {}), ...(span.lang ? { lang: span.lang } : {}) },
+        });
+        b.add(innerFrom, innerTo, mark);
+        if (dir) isolates.add(innerFrom, innerTo, mark);
+      }
       b.add(innerTo, end, SYNTAX);
     }
   }
-  return b.finish();
+  return { decorations: b.finish(), isolates: isolates.finish() };
 }
 
 const setTypstMode = StateEffect.define<boolean>();
@@ -187,13 +214,16 @@ const typstModeField = StateField.define<boolean>({
 // Height-affecting styles must also cover CodeMirror's retained cursor line
 // outside the viewport. Dropping its font size while scrolling changes the
 // editor's text metrics and invalidates already measured paragraph heights.
-const wysiwym = StateField.define<DecorationSet>({
+const wysiwym = StateField.define<{ decorations: DecorationSet; isolates: DecorationSet }>({
   create: state => build(state, state.field(typstModeField)),
   update(value, tr) {
-    return tr.docChanged || tr.effects.some(e => e.is(setTypstMode))
+    return tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) || tr.effects.some(e => e.is(setTypstMode))
       ? build(tr.state, tr.state.field(typstModeField)) : value;
   },
-  provide: field => EditorView.decorations.from(field),
+  provide: field => [
+    EditorView.decorations.from(field, value => value.decorations),
+    EditorView.bidiIsolatedRanges.from(field, value => value.isolates),
+  ],
 });
 
 export function styling(typstMode: boolean): Extension {

@@ -6,6 +6,7 @@ import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/v
 import { app } from "../core/app";
 import { ipc } from "../core/ipc";
 import { holdDecorations, released } from "./pointer";
+import { root, state } from "../core/vaultState";
 
 import { t } from "../core/i18n";
 /** Langs the Rust side can render (see core/src/render/blocks.rs). */
@@ -18,8 +19,9 @@ export const darkFacet = Facet.define<boolean, boolean>({ combine: (v) => v.leng
 
 const cache = new Map<string, { html?: string; error?: string }>();
 /** Last successful drawing per block start, shown dimmed while re-rendering. */
-const lastByStart = new Map<number, string>();
+const lastByStart = new Map<string, string>();
 const inflight = new Map<string, Promise<void>>();
+const renderKey = (lang: string, code: string, dark: boolean) => JSON.stringify([lang, code, dark]);
 
 /** Database blocks: live, interactive views (src/ui/BaseView.tsx). */
 export const DATA_BLOCKS = new Set(["base", "query"]);
@@ -41,7 +43,7 @@ class DataBlock extends WidgetType {
     super();
   }
   eq(o: DataBlock) {
-    return o.lang === this.lang && o.code === this.code && o.read === this.read;
+    return o.lang === this.lang && o.code === this.code && o.read === this.read && o.codeFrom === this.codeFrom;
   }
   toDOM(view: EditorView) {
     const outer = document.createElement("div");
@@ -67,7 +69,7 @@ class DataBlock extends WidgetType {
     const code = this.code;
     // Toolbar edits (sort, columns…) rewrite the block's code.
     const onSrc = (next: string) => {
-      const b = findBlocks(view.state).find((x) => x.lang === lang && x.code === code);
+      const b = findBlocks(view.state).find((x) => x.lang === lang && x.code === code && x.codeFrom === this.codeFrom);
       if (!b) return;
       const first = view.state.doc.lineAt(b.codeFrom);
       const last = view.state.doc.lineAt(b.to).number - 1;
@@ -93,7 +95,7 @@ class DataBlock extends WidgetType {
 }
 
 async function render(lang: string, code: string, dark: boolean): Promise<void> {
-  const key = `${lang}\u0000${code}`;
+  const key = renderKey(lang, code, dark);
   if (cache.has(key)) return;
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
@@ -125,11 +127,13 @@ class BlockPreview extends WidgetType {
   }
 
   eq(other: BlockPreview) {
-    return other.lang === this.lang && other.code === this.code && other.read === this.read;
+    return other.lang === this.lang && other.code === this.code && other.read === this.read &&
+      other.dark === this.dark && other.from === this.from && other.codeFrom === this.codeFrom;
   }
 
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
+    const positionKey = JSON.stringify([root(), state.active, this.from, this.lang, this.dark]);
     wrap.className = "cm-nz-block-preview";
     wrap.setAttribute("dir", "ltr");
     if (!this.read) wrap.title = t("Click to edit");
@@ -141,9 +145,9 @@ class BlockPreview extends WidgetType {
     wrap.append(label, body);
 
     const paint = () => {
-      const r = cache.get(`${this.lang}\u0000${this.code}`);
+      const r = cache.get(renderKey(this.lang, this.code, this.dark));
       if (!r) {
-        const last = lastByStart.get(this.from);
+        const last = lastByStart.get(positionKey);
         body.innerHTML = last
           ? `<div class="cm-nz-block-stale">${last}</div>`
           : '<div class="cm-nz-block-loading"><span></span><span></span><span></span></div>';
@@ -155,11 +159,13 @@ class BlockPreview extends WidgetType {
         body.append(err);
       } else {
         body.innerHTML = r.html!;
-        lastByStart.set(this.from, r.html!);
+        lastByStart.delete(positionKey);
+        lastByStart.set(positionKey, r.html!);
+        if (lastByStart.size > 200) lastByStart.delete(lastByStart.keys().next().value!);
       }
     };
     paint();
-    if (!cache.has(`${this.lang}\u0000${this.code}`)) {
+    if (!cache.has(renderKey(this.lang, this.code, this.dark))) {
       // Debounce: only render once typing pauses and the widget still exists.
       setTimeout(() => {
         if (wrap.isConnected) render(this.lang, this.code, this.dark).then(() => wrap.isConnected && paint());
@@ -260,4 +266,5 @@ export function blockPreviews(enabled: boolean, dark: boolean): Extension {
 /** Forget cached renders (e.g. after a plugin registers a new renderer). */
 export function clearPreviewCache() {
   cache.clear();
+  lastByStart.clear();
 }

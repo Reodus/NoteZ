@@ -2,10 +2,14 @@
 export function createWriteQueue(write: (path: string, content: string) => Promise<void>) {
   const pending = new Map<string, Promise<void>>();
   const failed = new Map<string, string>();
-  function enqueue(path: string, content: string): Promise<void> {
+  function enqueue(path: string, content: string, retainFailure = true): Promise<void> {
     const job = (pending.get(path) ?? Promise.resolve()).catch(() => {}).then(async () => {
       try { await write(path, content); failed.delete(path); }
-      catch (e) { failed.set(path, content); throw e; }
+      catch (e) {
+        if (retainFailure) failed.set(path, content);
+        else failed.delete(path);
+        throw e;
+      }
     });
     pending.set(path, job);
     void job.finally(() => { if (pending.get(path) === job) pending.delete(path); }).catch(() => {});

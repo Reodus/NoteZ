@@ -35,6 +35,14 @@ pub fn dispatch(state: &AppState, cmd: &str, a: &Value) -> Result<Value, Value> 
         let _session = state.vault_session.write().unwrap();
         return out(vault::open_vault(state, arg(a, "path")?));
     }
+    if cmd == "rename_entry" || cmd == "write_if_unchanged" {
+        let _session = state.vault_session.write().unwrap();
+        return if cmd == "rename_entry" {
+            out(vault::rename_entry(state, arg(a, "from")?, arg(a, "to")?, opt(a, "update_links")))
+        } else {
+            out(vault::write_if_unchanged(state, arg(a, "path")?, arg(a, "content")?, arg(a, "vault")?, arg(a, "expected")?))
+        };
+    }
     let _session = state.vault_session.read().unwrap();
     match cmd {
         "list_tree" => out(vault::list_tree(state)),
@@ -43,7 +51,6 @@ pub fn dispatch(state: &AppState, cmd: &str, a: &Value) -> Result<Value, Value> 
         "write_note" => out(vault::write_note(state, arg(a, "path")?, arg(a, "content")?, opt(a, "vault"))),
         "create_note" => out(vault::create_note(state, arg(a, "path")?)),
         "create_folder" => out(vault::create_folder(state, arg(a, "path")?)),
-        "rename_entry" => out(vault::rename_entry(state, arg(a, "from")?, arg(a, "to")?, opt(a, "update_links"))),
         "link_refs" => out(state.with_index(|i, r| links::refs(i, r, &arg::<String>(a, "path").unwrap_or_default()))),
         "link_info" => out(state.with_index(|i, _| links::info(i))),
         "delete_entry" => out(vault::delete_entry(state, arg(a, "path")?)),

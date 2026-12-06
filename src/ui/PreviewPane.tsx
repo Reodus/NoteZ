@@ -21,11 +21,10 @@ export function PreviewPane() {
   createEffect(() => scroller && ro.observe(scroller));
   onCleanup(() => { ro.disconnect(); cancelAnimationFrame(resizeFrame); });
 
-  // A4 is 595pt wide; Typst SVGs carry pt-based width. "Fit" fills the
-  // pane but never grows past real size (100%), so a wide pane doesn't blow
-  // pages up. contentRect already excludes the scroller's padding.
-  const A4 = 595 * 1.333;
-  const pageWidth = () => (zoom() === "fit" ? Math.min(A4, Math.max(200, width())) : A4 * (zoom() as number));
+  // CSS pixels are 1/96 inch, while Typst reports physical points.
+  const actualWidth = (page: number) => (preview().widthsPt[page] ?? 595) * 96 / 72;
+  const fitScale = () => Math.min(1, width() / Math.max(1, ...preview().widthsPt.map((pt) => pt * 96 / 72)));
+  const pageWidth = (page: number) => actualWidth(page) * (zoom() === "fit" ? fitScale() : (zoom() as number));
   const current = () => preview().path === state.active;
   const pages = () => current() ? preview().pages : [];
   const notes = () => current() ? preview().notes : [];
@@ -36,7 +35,7 @@ export function PreviewPane() {
   createEffect(on(() => state.active, () => { if (scroller) scroller.scrollTop = scroller.scrollLeft = 0; }));
 
   const step = (d: number) => {
-    const z = zoom() === "fit" ? pageWidth() / A4 : (zoom() as number);
+    const z = zoom() === "fit" ? fitScale() : (zoom() as number);
     setZoom(Math.min(3, Math.max(0.3, Math.round((z + d) * 10) / 10)));
   };
 
@@ -108,7 +107,7 @@ export function PreviewPane() {
           <For each={pages()}>
             {(svg, i) => (
               <div class="page-wrap">
-                <div class="page" style={{ width: `${pageWidth()}px` }}>
+              <div class="page" style={{ width: `${pageWidth(i())}px` }}>
                   <PageImage svg={svg} />
                 </div>
                 <div class="page-num">{i() + 1}</div>

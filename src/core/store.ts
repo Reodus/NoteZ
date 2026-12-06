@@ -6,13 +6,14 @@ import { renameBookmarkPaths } from "./bookmarks";
 import { flushComments, renameComments } from "./comments";
 import { t, tn } from "./i18n";
 import { dirname, fileKind, ipc, join, type Entry } from "./ipc";
-import { ask, onVaultFs, openPath, trashPath } from "./native";
-import { acceptDiskDeletion, acceptDiskText, clearDiskConflicts, isSavingNote, missingNote, reloadFromDisk, save, saveAll, waitForNoteSaves } from "./noteBuffers";
+import { ask, inspectPath, onVaultFs, openPath, trashPath } from "./native";
+import { acceptDiskDeletion, acceptDiskText, clearDiskConflicts, isSavingNote, missingNote, pauseNoteSaves, reloadFromDisk, save, saveAll, waitForNoteSaves } from "./noteBuffers";
 import { prefs, rememberVault, setPrefs } from "./preferences";
 import { flushSaveParticipants } from "./saveParticipants";
-import { type Buffer, editorView, isCurrentNoteOpen, isDirty, nextNoteOpen, notesList, removeTab, root, setFileRev, setNotesList, setRoot, setState, setTree, setVaultChanging, state, tree, vaultChanging } from "./vaultState";
+import { type Buffer, bumpFileRev, editorView, isCurrentNoteOpen, isDirty, nextNoteOpen, notesList, removeTab, root, setNotesList, setPdfJump, setRoot, setState, setTree, setVaultChanging, state, tree, vaultChanging } from "./vaultState";
 import { revealEditorPosition } from "../editor/navigation";
 import { readingTypst, setWorkspaceLayout, viewLayout } from "./workspace";
+import { closeBaseDrafts, renameBaseDrafts } from "./baseDrafts";
 
 export { acceptDiskDeletion, pauseNoteSaves, reloadFromDisk, save, saveAll, updateContent, waitForNoteSaves } from "./noteBuffers";
 export * from "./preferences";
@@ -46,6 +47,7 @@ export async function openVault(path: string) {
   setVaultChanging(true);
   nextNoteOpen();
   try {
+    if (!await closeBaseDrafts(root())) return;
     await saveAll();
     let entries: Entry[];
     try {
@@ -68,6 +70,7 @@ export async function openVault(path: string) {
       setTree(entries);
       setNotesList(notes.sort());
       setState({ tabs: [], active: null, buffers: {} });
+      setPdfJump(null);
       setRoot(path);
       rememberVault(path);
     });
@@ -83,9 +86,11 @@ export async function closeVault() {
   setVaultChanging(true);
   nextNoteOpen();
   try {
+    if (!await closeBaseDrafts(root())) return;
     await saveAll();
     batch(() => {
       setRoot(null);
+      setPdfJump(null);
       setState({ tabs: [], active: null, buffers: {} });
       setPrefs("lastVault", null);
     });
@@ -101,13 +106,19 @@ export async function closeVault() {
  * its folder is opened as the vault first.
  */
 export async function openOsPath(p: string) {
-  const path = p.replace(/\\/g, "/").replace(/\/+$/, "");
-  const base = path.slice(path.lastIndexOf("/") + 1);
-  if (!base.includes(".")) return openVault(path);
-  const r = root();
-  if (!r || !path.startsWith(r + "/")) await openVault(dirname(path) || "/");
-  const now = root();
-  if (now && path.startsWith(now + "/")) await openNote(path.slice(now.length + 1));
+  const vault = root();
+  try {
+    const info = await inspectPath(p, vault);
+    if (root() !== vault) return;
+    if (info.directory) await openVault(info.absolute);
+    else if (info.relative !== null) await openNote(info.relative);
+    else {
+      await openVault(info.parent);
+      if (root() === info.parent) await openNote(info.name);
+    }
+  } catch (e) {
+    notify(String(e), "error");
+  }
 }
 
 let keepFocusFor: string | null = null;
@@ -148,9 +159,14 @@ export async function openNote(path: string, opts: { line?: number; keepFocus?: 
     }),
   );
   app.events.emit("note:opened", { path });
-  if (opts.line) queueMicrotask(() => setTimeout(() => {
-    if (isCurrentNoteOpen(request) && root() === vault && state.active === path) goToLine(opts.line!);
-  }, 30));
+  if (opts.line && kind === "note") {
+    if (path.endsWith(".typ") && prefs.editorMode === "read") setPrefs("editorMode", "source");
+    if (viewLayout() === "preview") setWorkspaceLayout("editor");
+    const line = opts.line;
+    queueMicrotask(() => setTimeout(() => {
+      if (isCurrentNoteOpen(request) && root() === vault && state.active === path) goToLine(line);
+    }, 30));
+  }
 }
 
 export function goToPreviewDiagnostic(line: number) {
@@ -170,11 +186,14 @@ export function goToLine(line: number, column = 0) {
 }
 
 export async function closeTab(path: string) {
+  const vault = root();
+  if (!await closeBaseDrafts(vault, path) || root() !== vault) return false;
   await waitForNoteSaves();
   await flushSaveParticipants();
   await flushComments();
   do { await save(path); } while (isDirty(path));
   removeTab(path);
+  return true;
 }
 
 const TEMPLATE_MD = (title: string, theme: string) =>
@@ -224,10 +243,17 @@ function moveOpen(from: string, to: string) {
   );
 }
 
+const relocations = new Set<string>();
+
 /** Rename or move `path` to `to`, updating links per the preference. */
 async function relocate(path: string, to: string) {
+  const vault = root();
+  if (!vault) return;
+  let resume: (() => void) | undefined;
+  let pinned = false;
   try {
     await saveAll();
+    if (root() !== vault || vaultChanging()) return;
     let update = prefs.updateLinks === "always";
     if (prefs.updateLinks === "ask") {
       const n = await ipc.linkRefs(path).catch(() => 0);
@@ -235,18 +261,34 @@ async function relocate(path: string, to: string) {
         title: t("Update links"), okLabel: t("Update links"), cancelLabel: t("Don't update"),
       }));
     }
-    const changed = await ipc.rename(path, to, update);
-    renameComments(path, to);
-    moveOpen(path, to);
-    renameBookmarkPaths(path, to);
+    resume = await pauseNoteSaves();
+    if (root() !== vault || vaultChanging()) return;
+    relocations.add(path);
+    relocations.add(to);
+    pinned = true;
+    const result = await ipc.rename(path, to, update);
+    const { changed, error } = result;
+    if (result.path !== path) {
+      renameBaseDrafts(vault, path, result.path);
+      renameComments(path, result.path);
+      moveOpen(path, result.path);
+      renameBookmarkPaths(path, result.path);
+    }
     // Rewritten notes that are open: take the new text (no unsaved edits — saveAll above).
     for (const p of changed.filter((c) => state.buffers[c])) {
-      await reloadFromDisk(p);
+      await reloadFromDisk(p).catch((e) => notify(String(e), "error"));
     }
     await refreshTree();
-    if (changed.length) notify(t("Updated links in {notes}", { notes: tn(changed.length, "{n} note", "{n} notes") }), "success");
+    if (error) notify(error, "error");
+    else if (changed.length) notify(t("Updated links in {notes}", { notes: tn(changed.length, "{n} note", "{n} notes") }), "success");
   } catch (e) {
     notify(String(e), "error");
+  } finally {
+    if (pinned) {
+      relocations.delete(path);
+      relocations.delete(to);
+    }
+    resume?.();
   }
 }
 
@@ -270,6 +312,7 @@ export function newNoteDir(): string {
 }
 
 export async function deleteEntry(path: string) {
+  const vault = root();
   if (prefs.confirmDelete) {
     const ok = await ask(
       prefs.deleteToTrash ? t("Move \"{path}\" to the trash?", { path }) : t("Delete \"{path}\"? This cannot be undone.", { path }),
@@ -278,6 +321,7 @@ export async function deleteEntry(path: string) {
     if (!ok) return;
   }
   try {
+    if (!await closeBaseDrafts(vault, path) || root() !== vault) return;
     await saveAll();
     const closing = state.tabs.filter((t) => t === path || t.startsWith(path + "/"));
     let trashed = false;
@@ -316,8 +360,9 @@ async function vaultChanged(paths: string[]) {
     fsTreeTimer = window.setTimeout(refreshTree, 100);
   }
   const hit = (t: string) => paths.some((p) => t === p || t.startsWith(p + "/"));
-  if (state.tabs.some((t) => fileKind(t) !== "note" && hit(t))) setFileRev((n) => n + 1);
+  for (const tab of state.tabs) if (fileKind(tab) !== "note" && hit(tab)) bumpFileRev(tab);
   for (const tab of state.tabs.filter(hit)) {
+    if ([...relocations].some((path) => tab === path || tab.startsWith(path + "/"))) continue;
     const b = state.buffers[tab];
     if (!b) continue;
     let disk: string;

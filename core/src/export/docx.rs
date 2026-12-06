@@ -577,9 +577,9 @@ impl<'a> W<'a> {
             }
             Block::List { ordered, start, items } => {
                 let level = list.map(|l| l + 1).unwrap_or(0).min(8);
-                let tasks = items.iter().any(|i| i.task.is_some());
-                let num = if tasks { None } else { Some(self.new_num(*ordered, *start)) };
+                let num = self.new_num(*ordered, *start);
                 for it in items {
+                    let marker = *ordered || it.task.is_none();
                     let mut first = true;
                     for blk in &it.blocks {
                         match blk {
@@ -595,9 +595,9 @@ impl<'a> W<'a> {
                                 let p = Para {
                                     style: Some("ListParagraph"),
                                     dir: *dir,
-                                    num: if first { num.map(|n| (n, level)) } else { None },
+                                    num: (first && marker).then_some((num, level)),
                                     indent: Some(indent),
-                                    hanging: first && num.is_some(),
+                                    hanging: first && marker,
                                     ..Default::default()
                                 };
                                 self.para(p, ctx, &runs);

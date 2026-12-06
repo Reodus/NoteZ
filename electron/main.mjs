@@ -2,7 +2,7 @@
 // (vault, Typst rendering, PDF export) as a helper process spoken to over
 // newline-delimited JSON (see core/src/main.rs).
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, safeStorage, screen, shell } from "electron";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as updates from "./updater.mjs";
@@ -85,6 +85,20 @@ ipcMain.handle("core", wrap(async (cmd, args) => {
   return r;
 }));
 ipcMain.handle("startup-args", wrap(async () => startupArgs()));
+ipcMain.handle("inspect-path", wrap(async (target, vault, countEntries = false) => {
+  const absolute = path.resolve(target);
+  const directory = statSync(absolute).isDirectory();
+  const relative = vault == null ? null : path.relative(vault, absolute);
+  const inside = relative !== null && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+  return {
+    absolute,
+    directory,
+    parent: path.dirname(absolute),
+    name: path.basename(absolute),
+    relative: inside ? relative.split(path.sep).join("/") : null,
+    entries: countEntries && directory ? readdirSync(absolute).length : null,
+  };
+}));
 // The bundled Noto fonts, so the editor shows every script like the PDF does.
 ipcMain.handle("bundled-fonts", wrap(async () => {
   let files = [];

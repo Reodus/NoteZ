@@ -1,0 +1,8 @@
+[
+  ["- Setup\n- ادامهٔ فارسی\n  another continuation\n  - Nested English", ["ltr", "rtl", "ltr"]],
+  ["- ۲۰۲۶ Report\n- `configuration` راهنما", ["ltr", "rtl"]],
+  ["- [[Long English File Name|سلام]]\n- ![English image](x.png) توضیح", ["rtl", "rtl"]],
+  ["::: {dir=rtl}\n\n- <!--notez:list-dir=ltr--> متن\n- معمولی\n\n:::", ["ltr", "rtl"]],
+  ["7. [x] <!--notez:list-dir=rtl--> Setup\n1. Plain", ["rtl", "ltr"]],
+  ["> - quoted\n> - فارسی", ["ltr", "rtl"]]
+]

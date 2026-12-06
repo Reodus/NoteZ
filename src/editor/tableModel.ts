@@ -67,7 +67,7 @@ export function pastedRows(text: string): string[][] | null {
 }
 
 /** Map cell content by its row and column, including identical text in different cells. */
-export function columnRanges(before: string, after: string, start: number, order: number[]) {
+export function columnRanges(before: string, after: string, start: number, order: number[], prefixes: string[] = []) {
   const ranges: { from: number; to: number; dest: number }[] = [];
   const lines = after.split("\n");
   let oldStart = start, newStart = start, row = 0;
@@ -75,16 +75,17 @@ export function columnRanges(before: string, after: string, start: number, order
     if (line.trim()) {
       const next = lines[row];
       if (row !== 1) {
-        const oldCells = cellSegments(line), newCells = cellSegments(next);
+        const prefix = prefixes[row]?.length ?? 0;
+        const oldCells = cellSegments(line.slice(prefix)), newCells = cellSegments(next.slice(prefix));
         order.forEach((oldColumn, newColumn) => {
           const old = oldCells[oldColumn];
           if (!old) return;
-          const raw = line.slice(old.from, old.to);
+          const raw = line.slice(prefix + old.from, prefix + old.to);
           const content = raw.trim();
           if (!content) return;
-          const from = oldStart + old.from + raw.length - raw.trimStart().length;
+          const from = oldStart + prefix + old.from + raw.length - raw.trimStart().length;
           // The formatter always writes one space between a pipe and the content.
-          ranges.push({ from, to: from + content.length, dest: newStart + newCells[newColumn].from + 1 });
+          ranges.push({ from, to: from + content.length, dest: newStart + prefix + newCells[newColumn].from + 1 });
         });
       }
       newStart += next.length + 1;

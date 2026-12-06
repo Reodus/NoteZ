@@ -1,6 +1,6 @@
 import { createEffect, createResource, createSignal, For, JSX, Show } from "solid-js";
 import { Paintbrush, Type, Puzzle, Keyboard, Info, RefreshCw, FolderOpen, Files, FileDown, Search, RotateCcw, X, Languages, CalendarDays, History, GraduationCap, Download } from "lucide-solid";
-import { openDialog, openPath, spellcheckLanguages } from "../core/native";
+import { inspectPath, openDialog, openPath, spellcheckLanguages } from "../core/native";
 import { languageLabel, languageOptions } from "../core/languages";
 import { cssFolder } from "../core/native";
 import { HistorySettings, SyncSettingsView } from "./SyncSettings";
@@ -75,18 +75,10 @@ import { dailyPath } from "../plugins/daily";
 import { ComboBox, Field, Modal, Segmented } from "./primitives";
 
 import { t, UI_LANGUAGES, setUiLanguage } from "../core/i18n";
-import { fmtKey as formatKey, modName } from "../core/keys";
+import { fmtKey as formatKey, keySpec, modName } from "../core/keys";
 const ACCENTS = ["#6d5efc", "#2f6fde", "#0e9f8e", "#1f9d55", "#e8590c", "#d6336c", "#7c3aed", "#475569"];
 
 export const fmtKey = (k?: string) => formatKey(k);
-
-/** "Mod-Shift-k" from a key event, or null for a lone modifier. */
-function keySpec(e: KeyboardEvent): string | null {
-  if (["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return null;
-  const code = e.code.replace(/^Key|^Digit/, "");
-  const key = e.key.length === 1 ? (/^[A-Za-z0-9]$/.test(code) ? code.toLowerCase() : e.key.toLowerCase()) : e.key;
-  return [e.ctrlKey || e.metaKey ? "Mod" : "", e.altKey ? "Alt" : "", e.shiftKey ? "Shift" : "", key].filter(Boolean).join("-");
-}
 
 function Check(props: { checked: boolean; onChange: (v: boolean) => void; children: JSX.Element; hint?: string }) {
   return (
@@ -105,10 +97,15 @@ function FolderInput(props: { value: string; placeholder: string; onChange: (v: 
     const r = await openDialog({ title: t("Choose folder"), directory: true, defaultPath: root() ?? undefined });
     if (typeof r !== "string") return;
     if (props.absolute) return props.onChange(r);
-    const base = root() ?? "";
-    if (r === base) return props.onChange("");
-    if (!r.startsWith(base + "/")) return notify(t("Choose a folder inside the vault."), "error");
-    props.onChange(r.slice(base.length + 1));
+    const base = root();
+    try {
+      const { relative } = await inspectPath(r, base);
+      if (root() !== base) return;
+      if (relative === null) return notify(t("Choose a folder inside the vault."), "error");
+      props.onChange(relative);
+    } catch (e) {
+      notify(String(e), "error");
+    }
   };
   return (
     <div class="row gap">

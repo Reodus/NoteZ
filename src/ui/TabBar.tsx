@@ -125,7 +125,12 @@ export default function TabBar() {
                 openMenu(e, [
                   { label: t("Close"), run: () => closeTab(path).catch(() => {}) },
                   { label: t("Close others"), run: () => state.tabs.filter((t) => t !== path).forEach(p => void closeTab(p).catch(() => {})) },
-                  { label: t("Close tabs to the right"), run: () => state.tabs.slice(state.tabs.indexOf(path) + 1).forEach(p => void closeTab(p).catch(() => {})) },
+                  { label: t("Close tabs to the right"), run: () => {
+                    const index = state.tabs.indexOf(path);
+                    if (index < 0) return;
+                    const right = uiRtl ? state.tabs.slice(0, index) : state.tabs.slice(index + 1);
+                    void (async () => { for (const p of right) if (!await closeTab(p)) break; })().catch(() => {});
+                  } },
                   { label: t("Close all"), run: () => [...state.tabs].forEach(p => void closeTab(p).catch(() => {})) },
                   "-",
                   ...fileMenu(entryFor(path), "tab"),

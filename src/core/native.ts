@@ -6,6 +6,15 @@ interface DialogFilter {
   extensions: string[];
 }
 
+interface PathInfo {
+  absolute: string;
+  directory: boolean;
+  parent: string;
+  name: string;
+  relative: string | null;
+  entries: number | null;
+}
+
 export interface UserCssFile {
   name: string;
   kind: "theme" | "snippet";
@@ -15,6 +24,7 @@ export interface UserCssFile {
 }
 
 interface Native {
+  inspectPath(target: string, vault: string | null, countEntries: boolean): Promise<PathInfo>;
   onSaveRequest?(cb: () => Promise<void>): () => void;
   core<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   startupArgs(): Promise<string[]>;
@@ -83,6 +93,8 @@ const native: Native = (window as unknown as { notezNative: Native }).notezNativ
 /** Call a Rust core command (core/src/lib.rs `dispatch`). */
 export const invoke = <T>(cmd: string, args?: Record<string, unknown>) => native.core<T>(cmd, args);
 export const startupArgs = () => native.startupArgs();
+export const inspectPath = (target: string, vault: string | null = null, countEntries = false) =>
+  native.inspectPath(target, vault, countEntries);
 export const userCss = (vault: string | null) => native.userCss?.(vault) ?? Promise.resolve([] as UserCssFile[]);
 export const cssFolder = (kind: "themes" | "snippets", vault: string | null) => native.cssFolder?.(kind, vault) ?? Promise.reject("not available");
 export const bundledFonts = () => native.bundledFonts?.() ?? Promise.resolve({ dir: "", files: [] as string[] });

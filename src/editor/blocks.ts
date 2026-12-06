@@ -6,7 +6,7 @@ import { Decoration, DecorationSet, EditorView, hoverTooltip, ViewPlugin, ViewUp
 import { syntaxTree } from "@codemirror/language";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { ipc, stem, BlockHit } from "../core/ipc";
-import { app } from "../core/app";
+import { app, notify } from "../core/app";
 import { prefs, saveAll, state } from "../core/store";
 import { ensureBlockId, linkName, newBlockId, previewHtml } from "../core/blocks";
 import { hydrateImages } from "./livepreview";
@@ -119,6 +119,12 @@ export async function blockRefCompletion(ctx: CompletionContext): Promise<Comple
           const v = view.state.doc.toString();
           const at = v.indexOf(`#^${id}]]`);
           if (at >= 0) view.dispatch({ changes: { from: at + 2, to: at + 2 + id.length, insert: real } });
+        }).catch((e) => {
+          if (state.active === from && view.dom.isConnected) {
+            const at = view.state.doc.toString().indexOf(text);
+            if (at >= 0) view.dispatch({ changes: { from: at, to: at + text.length, insert: m.text } });
+          }
+          notify(String(e), "error");
         });
     },
   }));
@@ -195,7 +201,7 @@ async function fillPreview(el: HTMLElement, from: string, link: string) {
   const body = document.createElement("div");
   body.className = "cm-nz-preview-body markdown";
   body.innerHTML = await previewHtml(sec.text.split("\n").slice(0, 120).join("\n"));
-  hydrateImages(body);
+  hydrateImages(body, sec.path);
   el.replaceChildren(head, body);
 }
 

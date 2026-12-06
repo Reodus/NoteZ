@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { FileText, FileCode2, TerminalSquare, CornerDownLeft } from "lucide-solid";
 import { app } from "../core/app";
@@ -37,6 +37,12 @@ interface Item {
 }
 
 export default function CommandPalette(props: { mode: "files" | "commands" | "pick"; pick?: { placeholder: string; items: PickItem[] }; onClose: () => void }) {
+  const previous = document.activeElement as HTMLElement | null;
+  let input!: HTMLInputElement;
+  onMount(() => input.focus());
+  onCleanup(() => queueMicrotask(() => {
+    if (previous?.isConnected && document.activeElement === document.body) previous.focus({ preventScroll: true });
+  }));
   const [q, setQ] = createSignal(props.mode === "commands" ? ">" : "");
   const [sel, setSel] = createSignal(0);
 
@@ -101,7 +107,8 @@ export default function CommandPalette(props: { mode: "files" | "commands" | "pi
   return (
     <Portal>
       <div class="modal-backdrop palette-backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-        <div class="palette">
+        <div class="palette" role="dialog" aria-modal="true" aria-label={t("Command palette")}
+          onKeyDown={(e) => { if (e.key === "Tab") { e.preventDefault(); input.focus(); } }}>
           <input
             class="palette-input"
             dir="auto"
@@ -111,7 +118,7 @@ export default function CommandPalette(props: { mode: "files" | "commands" | "pi
             aria-activedescendant={items().length ? `nz-palette-${sel()}` : undefined}
             value={q()}
             placeholder={props.pick?.placeholder ?? t("Search notes… (type > for commands)")}
-            ref={(el) => setTimeout(() => el.focus())}
+            ref={input}
             onInput={(e) => (setQ(e.currentTarget.value), setSel(0))}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") (e.preventDefault(), move(1));

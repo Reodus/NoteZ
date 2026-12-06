@@ -9,6 +9,13 @@ import { fileSrc } from "../core/native";
 import { coverField } from "./cover";
 import { blockAttr, setBlockAttr } from "./format";
 import { markdownDivs } from "./dirrules";
+import { listLines } from "./listLayout";
+import { frontmatterRange } from "../core/frontmatter";
+import { markdownRanges } from "./markdownComments";
+import { parseAttrs } from "./dirrules";
+import { spanDirection, spanStyle } from "./styling";
+import { ipc } from "../core/ipc";
+import { root as vaultRoot } from "../core/vaultState";
 import { isolateHistory } from "@codemirror/commands";
 import { pushLayer } from "../ui/primitives";
 import { canRender, previewsEnabled } from "./widgets";
@@ -45,17 +52,17 @@ function rememberImage(key: string, size: { width: number; height: number } | nu
 }
 
 /** Image URL the webview can load, or null when the file can't be found. */
-export function resolveImage(src: string): Promise<string | null> {
+export function resolveImage(src: string, from?: string): Promise<string | null> {
   if (/^(https?:|data:)/.test(src)) return Promise.resolve(src);
   const o = liveOpts;
-  if (!o?.resolveAsset) return Promise.resolve(null);
-  const note = o.notePath() ?? "";
-  const key = `${o.vaultRoot()}\0${note}\0${src}`;
+  const vault = vaultRoot();
+  if (!vault) return Promise.resolve(null);
+  const note = from ?? o?.notePath() ?? "";
+  const key = `${vault}\0${note}\0${src}`;
   let p = resolved.get(key);
   if (!p) {
-    p = o
-      .resolveAsset(note, src.split(/[?#]/)[0])
-      .then((abs) => (abs ? fileSrc(abs) : null))
+    p = (o?.resolveAsset ?? ipc.resolveAsset)(note, src.split(/[?#]/)[0])
+      .then((abs) => (abs && vaultRoot() === vault ? fileSrc(abs) : null))
       .catch(() => null)
       .then((u) => {
         if (!u) resolved.delete(key); // retry later (file may appear)
@@ -73,13 +80,15 @@ const HIDE = Decoration.replace({});
 // ---------------------------------------------------------------- widgets
 
 class BulletWidget extends WidgetType {
-  eq() {
-    return true;
+  constructor(readonly text = "•", readonly numbered = false) { super(); }
+  eq(other: BulletWidget) {
+    return this.text === other.text && this.numbered === other.numbered;
   }
   toDOM() {
     const s = document.createElement("span");
-    s.className = "cm-nz-lp-bullet";
-    s.textContent = "•";
+    s.className = this.numbered ? "cm-nz-lp-number" : "cm-nz-lp-bullet";
+    if (this.numbered) s.dir = "ltr";
+    s.textContent = this.text;
     return s;
   }
 }
@@ -516,11 +525,11 @@ class BreakWidget extends WidgetType {
 }
 
 /** Load images inside rendered HTML (tables) marked with data-src. */
-export function hydrateImages(root: HTMLElement) {
-  root.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
-    const src = img.dataset.src!;
+export function hydrateImages(root: HTMLElement, from?: string) {
+  root.querySelectorAll<HTMLImageElement>(from === undefined ? "img[data-src]" : "img[data-src], img[src]").forEach((img) => {
+    const src = img.dataset.src ?? img.getAttribute("src")!;
     img.onerror = () => img.replaceWith(Object.assign(document.createElement("span"), { className: "cm-nz-lp-image missing", textContent: `🖼 ${src}` }));
-    resolveImage(src).then((u) => (u ? (img.src = u) : img.onerror?.(new Event("error"))));
+    resolveImage(src, from).then((u) => (u ? (img.src = u) : img.onerror?.(new Event("error"))));
   });
 }
 
@@ -588,13 +597,20 @@ const INLINE_MATH = /`[^`]+`|(?<!\\)\$\$((?:\\.|[^$\\])+?)\$\$|(?<![\\$])\$(?=[^
 
 /** Minimal inline Markdown → HTML for table cells and properties. */
 export function inlineHtml(src: string): string {
+  const code: string[] = [];
+  src = src.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^\x60])\1(?!`)/g, (_, _marks, literal: string) => {
+    code.push(`<code>${escHtml(literal)}</code>`);
+    return `\u0003${code.length - 1}\u0003`;
+  });
   const math: string[] = [];
   src = src.replace(/%%.*?%%/g, "").replace(INLINE_MATH, (m, d, i) => {
     if (m[0] === "`") return m;
     math.push(d === undefined ? `<span class="nz-math" dir="ltr" data-tex="${escHtml(i)}">${escHtml(m)}</span>` : `<span class="nz-math display" dir="ltr" data-tex="${escHtml(d)}">${escHtml(m)}</span>`);
     return `\u0001${math.length - 1}\u0001`;
   });
-  return renderInline(src).replace(/\u0001(\d+)\u0001/g, (_, n) => math[+n]);
+  return renderInline(src)
+    .replace(/\u0001(\d+)\u0001/g, (_, n) => math[+n])
+    .replace(/\u0003(\d+)\u0003/g, (token, n) => code[+n] ?? token);
 }
 
 function renderInline(src: string): string {
@@ -615,13 +631,21 @@ function renderInline(src: string): string {
     .replace(/&lt;\/center&gt;/gi, "</span>")
     .replace(/&lt;br\s*\/?&gt;/gi, "<br>")
     .replace(/==([^=\s][^=]*?)==/g, '<mark class="cm-nz-lp-mark">$1</mark>')
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/&lt;(\/?u)&gt;/gi, "<$1>")
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/__([^_]+)__/g, "<b>$1</b>")
     .replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>")
+    .replace(/(^|[^\p{L}\p{N}_])_([^_]+)_(?![\p{L}\p{N}_])/gu, "$1<i>$2</i>")
     .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/\^([^\s^]+)\^/g, "<sup>$1</sup>")
+    .replace(/(?<!~)~([^\s~]+)~(?!~)/g, "<sub>$1</sub>")
     .replace(/\[\[([^\]|]+)\|?([^\]]*)\]\]/g, (_, t, a) => `<span class="cm-nz-lp-link internal" data-target="${t}">${a || t}</span>`)
     .replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g, '<span class="cm-nz-lp-link" data-target="$2" data-markdown="true">$1</span>')
-    .replace(/\[([^\]]*)\]\{[^}]*\}/g, "$1")
+    .replace(/\[([^\]]*)\]\{([^}]*)\}/g, (_, text: string, raw: string) => {
+      const attrs = parseAttrs(raw.replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      const dir = spanDirection(attrs);
+      return `<span${dir ? ` dir="${dir}"` : ""}${attrs.lang ? ` lang="${escHtml(attrs.lang)}"` : ""} style="${escHtml(spanStyle(attrs))}">${text}</span>`;
+    })
     .replace(/\u0002(\d+)\u0002/g, (token, i) => html[+i] ?? token);
 }
 
@@ -652,28 +676,17 @@ function blockDecorations(state: EditorState): DecorationSet {
   const touched = (from: number, to: number) => !state.readOnly && sel.some((r) => r.to >= from && r.from <= to);
 
   // Frontmatter → Properties card.
-  if (doc.lines > 2 && doc.line(1).text === "---") {
-    for (let i = 2; i <= Math.min(doc.lines, 200); i++) {
-      const t = doc.line(i).text;
-      if (t === "---" || t === "...") {
-        const end = doc.line(i).to;
-        if (!touched(0, end)) decos.push(Decoration.replace({ widget: new PropertiesWidget(doc.sliceString(0, end), state.readOnly), block: true }).range(0, end));
-        break;
-      }
-    }
+  const fm = frontmatterRange(doc.toString());
+  if (fm) {
+    const end = doc.lineAt(fm.to).to;
+    if (!touched(0, end)) decos.push(Decoration.replace({ widget: new PropertiesWidget(doc.sliceString(0, end), state.readOnly), block: true }).range(0, end));
   }
 
   // Multi-line %% comments are hidden.
-  for (let i = 1; i <= doc.lines; i++) {
-    const t = doc.line(i).text.trim();
-    if (!t.startsWith("%%") || (t.length > 2 && t.slice(2).includes("%%"))) continue;
-    let j = i + 1;
-    while (j <= doc.lines && !doc.line(j).text.includes("%%")) j++;
-    if (j > doc.lines) break;
-    const from = doc.line(i).from;
-    const to = doc.line(j).to;
-    if (!touched(from, to)) decos.push(Decoration.replace({ block: true }).range(from, to));
-    i = j;
+  for (const { from, to } of markdownRanges(doc).comments) {
+    const first = doc.lineAt(from), last = doc.lineAt(to);
+    if (first.number === last.number || doc.sliceString(first.from, from).trim() || doc.sliceString(to, last.to).trim()) continue;
+    if (!touched(first.from, last.to)) decos.push(Decoration.replace({ block: true }).range(first.from, last.to));
   }
 
   // Display math: $$ … $$ spanning lines (Obsidian/LaTeX style).
@@ -719,7 +732,15 @@ function blockDecorations(state: EditorState): DecorationSet {
         // Tables stay tables while editing (cells are edited in place), unless
         // "Edit as Markdown" asked for the source.
         if (state.readOnly || state.field(rawTableField, false) !== from) {
-          decos.push(Decoration.replace({ widget: new TableWidget(doc.sliceString(from, to), explicitDirAt(doc, doc.lineAt(from).number), state.readOnly), block: true }).range(from, to));
+          const first = doc.lineAt(from).number;
+          const prefixes: string[] = [];
+          for (let row = node.node.firstChild; row; row = row.nextSibling) {
+            if (!/^Table(?:Header|Delimiter|Row)$/.test(row.name)) continue;
+            const line = doc.lineAt(row.from);
+            prefixes[line.number - first] = doc.sliceString(line.from, row.from);
+          }
+          decos.push(Decoration.replace({ widget: new TableWidget(doc.sliceString(from, to),
+            explicitDirAt(doc, first), state.readOnly, prefixes), block: true }).range(from, to));
         }
         return false;
       }
@@ -767,12 +788,8 @@ const blockField = StateField.define<DecorationSet>({
 /** End offset of the YAML frontmatter, or -1 when the note has none. */
 function frontmatterEnd(view: EditorView): number {
   const doc = view.state.doc;
-  if (doc.lines < 2 || doc.line(1).text !== "---") return -1;
-  for (let i = 2; i <= Math.min(doc.lines, 200); i++) {
-    const t = doc.line(i).text;
-    if (t === "---" || t === "...") return doc.line(i).to;
-  }
-  return -1;
+  const r = frontmatterRange(doc.toString());
+  return r ? doc.lineAt(r.to).to : -1;
 }
 
 function build(view: EditorView): DecorationSet {
@@ -824,6 +841,8 @@ function build(view: EditorView): DecorationSet {
     for (let i = a; i <= b; i++) headingLines.add(i);
   }
   const fmEnd = frontmatterEnd(view);
+  const lists = listLines(state);
+  const { comments } = markdownRanges(doc);
   const tree = syntaxTree(state);
   const inCode = (pos: number) => {
     for (let n: any = tree.resolveInner(pos, 1); n; n = n.parent) {
@@ -867,8 +886,23 @@ function build(view: EditorView): DecorationSet {
       if (line.from <= fmEnd) continue;
       reveal = near(line.from, line.to);
       const text = line.text;
+      const item = lists.get(line.number);
+      if (item && !item.continuation && item.item.directive) {
+        const { from, to } = item.item.directive;
+        reveal = false;
+        // Keep the space after the source marker available to its decoration.
+        add(from + 1, to, HIDE);
+      }
       const codeAtStart = inCode(line.from);
       if (codeAtStart === "FencedCode" || codeAtStart === "CodeBlock") continue;
+      for (const comment of comments) {
+        if (comment.to <= line.from) continue;
+        if (comment.from >= line.to) break;
+        const from = Math.max(line.from, comment.from), to = Math.min(line.to, comment.to);
+        reveal = near(comment.from, comment.to);
+        add(from, to, HIDE);
+      }
+      reveal = near(line.from, line.to);
 
       // Page break / TOC comments.
       const cm = /^\s*<!--\s*(pagebreak|toc)\s*-->\s*$/i.exec(text);
@@ -918,13 +952,6 @@ function build(view: EditorView): DecorationSet {
             add(s, s + m[0].length, Decoration.replace({ widget: new FootnoteWidget(n ? String(n) : m[1], def) }));
           },
         ],
-        // %% comment %% (single line)
-        [
-          /%%.*?%%/g,
-          (m, s) => {
-            if (!inCode(s)) add(s, s + m[0].length, HIDE);
-          },
-        ],
         // ![[embed|width]]
         [
           /!\[\[([^\]|\n]+?)(?:\|([^\]\n]*))?\]\]/g,
@@ -955,9 +982,19 @@ function build(view: EditorView): DecorationSet {
             else add(s, s + m[0].length, HIDE);
           },
         ],
+        [
+          /<u>(.*?)<\/u>/gi,
+          (m, s) => {
+            if (inCode(s) || !m[1]) return;
+            const end = s + m[0].length;
+            add(s, s + 3, HIDE);
+            add(end - 4, end, HIDE);
+            decos.push(Decoration.mark({ class: "cm-nz-underline" }).range(s + 3, end - 4));
+          },
+        ],
         // ==highlight==
         [
-          /(?<!=)==(?=[^=\s])([^=\n]*?[^=\s])==(?!=)/g,
+          /(?<!=)==([^=\s](?:[^=\n]*?[^=\s])?)==(?!=)/g,
           (m, s) => {
             if (inCode(s)) return;
             const e = s + m[0].length;
@@ -1020,6 +1057,8 @@ function build(view: EditorView): DecorationSet {
             break;
           case "EmphasisMark":
           case "StrikethroughMark":
+          case "SuperscriptMark":
+          case "SubscriptMark":
           case "CodeMark":
             reveal = parent ? near(parent.from, parent.to) : false;
             break;
@@ -1037,6 +1076,12 @@ function build(view: EditorView): DecorationSet {
         switch (name) {
           case "HeaderMark": {
             const parent = node.node.parent?.name ?? "";
+            if (parent.startsWith("SetextHeading")) {
+              const heading = doc.lineAt(node.node.parent!.from).number;
+              reveal = headingLines.has(heading) || headingLines.has(doc.lineAt(node.from).number);
+              add(node.from, node.to, HIDE);
+              return;
+            }
             if (!parent.startsWith("ATXHeading")) return;
             let end = node.to;
             if (doc.sliceString(end, end + 1) === " ") end++;
@@ -1046,7 +1091,13 @@ function build(view: EditorView): DecorationSet {
           }
           case "EmphasisMark":
           case "StrikethroughMark":
+          case "SuperscriptMark":
+          case "SubscriptMark":
             add(node.from, node.to, HIDE);
+            return;
+          case "Superscript":
+          case "Subscript":
+            decos.push(Decoration.mark({ class: name === "Superscript" ? "cm-nz-sup" : "cm-nz-sub" }).range(node.from, node.to));
             return;
           case "CodeMark":
             if (node.node.parent?.name === "InlineCode") add(node.from, node.to, HIDE);
@@ -1066,7 +1117,11 @@ function build(view: EditorView): DecorationSet {
             const task = item?.getChild("Task");
             let end = node.to;
             if (doc.sliceString(end, end + 1) === " ") end++;
-            if (task) add(node.from, end, HIDE);
+            const layout = lists.get(doc.lineAt(node.from).number)?.item;
+            if (layout && layout.number !== null) {
+              const suffix = doc.sliceString(node.to - 1, node.to);
+              add(node.from, end, Decoration.replace({ widget: new BulletWidget(`${layout.number}${suffix}`, true) }));
+            } else if (task) add(node.from, end, HIDE);
             else if (list === "BulletList") add(node.from, end, Decoration.replace({ widget: new BulletWidget() }));
             return;
           }
