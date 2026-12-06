@@ -67,6 +67,7 @@ export interface PreviewState {
   pages: string[];
   /** Content hash per page (to skip unchanged pages on the next render). */
   hashes: string[];
+  widthsPt: number[];
   diagnostics: Diagnostic[];
   notes: string[];
   millis: number;
@@ -77,6 +78,7 @@ export const [preview, setPreview] = createSignal<PreviewState>({
   path: null,
   pages: [],
   hashes: [],
+  widthsPt: [],
   diagnostics: [],
   notes: [],
   millis: 0,
@@ -116,7 +118,7 @@ export async function runPreview() {
   const my = ++seq;
   if (vault !== previewVault) {
     previewVault = vault;
-    setPreview({ path: null, pages: [], hashes: [], diagnostics: [], notes: [], millis: 0, busy: false });
+    setPreview({ path: null, pages: [], hashes: [], widthsPt: [], diagnostics: [], notes: [], millis: 0, busy: false });
   }
   const current = () => my === seq && root() === vault && state.active === path;
   setPreview((p) => ({ ...p, busy: true }));
@@ -139,6 +141,7 @@ export async function runPreview() {
       // Keep the last good pages while the user fixes an error.
       pages: pages.length || prev.path !== path ? pages : prev.pages,
       hashes: pages.length || prev.path !== path ? r.hashes : prev.hashes,
+      widthsPt: pages.length || prev.path !== path ? r.widths_pt : prev.widthsPt,
       diagnostics: r.diagnostics,
       notes: prefs.commentsInPdf && path.endsWith(".typ") ? [...r.notes, t("Typst comments are shown in the panel only.")] : r.notes,
       millis: r.millis,
@@ -147,7 +150,7 @@ export async function runPreview() {
     app.events.emit("preview:rendered", { path, pages: r.pages.length, millis: r.millis, errors });
   } catch (e) {
     if (!current()) return;
-    setPreview((p) => ({ ...p, path, pages: p.path === path ? p.pages : [], hashes: p.path === path ? p.hashes : [], notes: [], busy: false, diagnostics: [{ severity: "error", message: String(e), hints: [], line: null, column: null, file: null }] }));
+    setPreview((p) => ({ ...p, path, pages: p.path === path ? p.pages : [], hashes: p.path === path ? p.hashes : [], widthsPt: p.path === path ? p.widthsPt : [], notes: [], busy: false, diagnostics: [{ severity: "error", message: String(e), hints: [], line: null, column: null, file: null }] }));
   }
 }
 
@@ -177,7 +180,7 @@ export async function exportNote(path = state.active, format: ExportFormat = "pd
   const dir = !prefs.pdfFolder ? root() : prefs.pdfFolder === "./" ? `${root()}/${dirname(path)}`.replace(/\/$/, "") : prefs.pdfFolder;
   const output = await saveDialog({
     title: t("Export {name}", { name }),
-    defaultPath: `${dir}/${stem(path)}.${ext}`,
+    defaultPath: `${dir}/${stem(path)}${format === "md" ? "-export" : ""}.${ext}`,
     filters: [{ name, extensions: [ext] }],
   });
   if (!output) return;

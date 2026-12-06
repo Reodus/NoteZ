@@ -8,7 +8,7 @@ import type { BuiltinPlugin } from "../core/plugins";
 import { ipc, stem } from "../core/ipc";
 import { CALENDAR_PANEL, root, prefs, notesList, openNote, refreshTree, state, editorView, updateContent, showRightPanel, setWorkspaceLayout, setGraphOpen, setCompactPanel, waitForNoteSaves } from "../core/store";
 import { registerSaveParticipant } from "../core/saveParticipants";
-import { notify } from "../core/app";
+import { app, notify } from "../core/app";
 import { fillTemplate, formatDate, parseDate, isoWeek } from "./templates";
 
 import { num, t, uiLang } from "../core/i18n";
@@ -155,14 +155,19 @@ async function appendCapture(vault: string | null, path: string, daily: boolean,
       }
     }
     const view = editorView();
-    if (state.active === path && view) {
+    if (state.active === path && view && !view.state.readOnly) {
       const doc = view.state.doc.toString();
       const sep = doc.length && !doc.endsWith("\n") ? "\n" : "";
       view.dispatch({ changes: { from: doc.length, insert: `${sep}${entry}\n` } });
     } else {
       const doc = state.buffers[path]?.content ?? (await ipc.read(path));
-      const next = `${doc}${doc.length && !doc.endsWith("\n") ? "\n" : ""}${entry}\n`;
-      if (state.buffers[path]) updateContent(path, next);
+      if (root() !== vault) throw new Error(t("Open a vault first."));
+      const eol = doc.includes("\r\n") ? "\r\n" : "\n";
+      const next = doc + (doc.length && !doc.endsWith("\n") ? eol : "") + entry.replace(/\r?\n/g, eol) + eol;
+      if (state.buffers[path]) {
+        updateContent(path, next);
+        if (state.active === path) app.events.emit("note:reloaded", { path, content: next });
+      }
       else await ipc.write(path, next, vault);
     }
     notify(t("Captured to {x}", { x: stem(path) }), "success", { label: t("Open"), run: () => void openNote(path) });

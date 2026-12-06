@@ -39,6 +39,14 @@ pub(super) fn write_note(state: &AppState, path: String, content: String, vault:
     state.with_index(|i, _| i.put(&path, &content))
 }
 
+pub(super) fn write_if_unchanged(state: &AppState, path: String, content: String, vault: String, expected: String) -> Res<()> {
+    let root = state.root()?;
+    if Path::new(&vault) != root || vault::read(&root, &path)? != expected {
+        return Err("The file changed before this edit could be saved.".into());
+    }
+    write_note(state, path, content, Some(vault))
+}
+
 pub(super) fn create_note(state: &AppState, path: String) -> Res<()> {
     vault::create(&state.root()?, &path)?;
     state.with_index(|i, _| i.put(&path, ""))
@@ -56,23 +64,81 @@ pub(super) fn duplicate_entry(state: &AppState, path: String) -> Res<String> {
     Ok(to)
 }
 
-pub(super) fn rename_entry(state: &AppState, from: String, to: String, update_links: bool) -> Res<Vec<String>> {
+#[derive(Serialize)]
+pub(super) struct RenameResult {
+    path: String,
+    changed: Vec<String>,
+    error: Option<String>,
+}
+
+pub(super) fn rename_entry(state: &AppState, from: String, to: String, update_links: bool) -> Res<RenameResult> {
     let root = state.root()?;
-    let plan = if update_links { state.with_index(|i, r| links::plan_rename(i, r, &from, &to))? } else { vec![] };
+    let plan = if update_links {
+        state.with_index(|i, r| {
+            // External files can already be in the tree while the watcher is
+            // still waiting to batch its index update.
+            i.refresh(r, &from);
+            links::plan_rename(i, r, &from, &to)
+        })?
+    } else { vec![] };
+    let destination = |note: &str| {
+        if note == from { to.clone() }
+        else if let Some(rest) = note.strip_prefix(&from).filter(|p| p.starts_with('/')) { format!("{to}{rest}") }
+        else { note.to_string() }
+    };
+    let writes = plan.into_iter().map(|(note, text)| {
+        let before = vault::read(&root, &note)?;
+        Ok((note.clone(), destination(&note), before, text))
+    }).collect::<Res<Vec<_>>>()?;
     vault::rename(&root, &from, &to)?;
-    history::rename(&root, &from, &to);
-    annotations::rename(&root, &from, &to);
-    state.with_index(|i, r| {
+    let mut changed = Vec::new();
+    let mut error = None;
+    for (_, note, _, text) in &writes {
+        if let Err(e) = state.rewrite(&root, note, text, "before-link-update") {
+            error = Some(e);
+            break;
+        }
+        changed.push(note.clone());
+    }
+    let mut path = to.clone();
+    if let Some(message) = &mut error {
+        // Include the failing write: the disk write may have succeeded before
+        // its index update failed.
+        let mut unrestored = Vec::new();
+        for (_, note, before, _) in writes.iter().take(changed.len() + 1).rev() {
+            if let Err(e) = vault::write(&root, note, before) {
+                unrestored.push(note.clone());
+                message.push_str(&format!("\nCould not restore {note}: {e}"));
+            }
+        }
+        changed = unrestored;
+        match vault::rename(&root, &to, &from) {
+            Ok(()) => {
+                path = from.clone();
+                for note in &mut changed {
+                    if let Some((original, _, _, _)) = writes.iter().find(|(_, new, _, _)| new == note) {
+                        *note = original.clone();
+                    }
+                }
+            }
+            Err(e) => message.push_str(&format!("\nCould not restore the original path: {e}")),
+        }
+    }
+    if path == to {
+        history::rename(&root, &from, &to);
+        annotations::rename(&root, &from, &to);
+    }
+    if let Err(e) = state.with_index(|i, r| {
         i.refresh(r, &from);
         i.refresh(r, &to);
-    })?;
-    let mut changed = Vec::new();
-    for (note, text) in plan {
-        let note = if note == from { to.clone() } else if let Some(rest) = note.strip_prefix(&format!("{from}/")) { format!("{to}/{rest}") } else { note };
-        state.rewrite(&root, &note, &text, "before-link-update")?;
-        changed.push(note);
+        for (old, new, _, _) in &writes {
+            i.refresh(r, if path == to { new } else { old });
+        }
+    }) {
+        let message = error.get_or_insert_with(String::new);
+        message.push_str(&format!("\nCould not refresh the index: {e}"));
     }
-    Ok(changed)
+    Ok(RenameResult { path, changed, error })
 }
 
 pub(super) fn delete_entry(state: &AppState, path: String) -> Res<()> {

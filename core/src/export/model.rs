@@ -14,7 +14,7 @@ use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLev
 
 use crate::render::blocks::{self, BlockCtx};
 use crate::render::md::{self, detect_dir, Dir, Rendered};
-use crate::render::script::{self, is_rtl_char};
+use crate::render::script::is_rtl_char;
 
 pub type Attrs = Vec<(String, String)>;
 
@@ -132,11 +132,17 @@ pub struct Env<'a> {
 /// Plain text of inlines: what decides a paragraph's direction. Same as the
 /// PDF's `plain`: images and math don't count, link and span text does.
 pub fn plain(inl: &[Inline]) -> String {
+    prose(inl, true)
+}
+
+fn prose(inl: &[Inline], include_code: bool) -> String {
     let mut s = String::new();
-    fn go(inl: &[Inline], s: &mut String) {
+    fn go(inl: &[Inline], s: &mut String, include_code: bool) {
         for i in inl {
             match i {
-                Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+                Inline::Text(t) => s.push_str(t),
+                Inline::Code(t) if include_code => s.push_str(t),
+                Inline::Code(_) => s.push(' '),
                 Inline::Strong(b)
                 | Inline::Emph(b)
                 | Inline::Strike(b)
@@ -145,13 +151,13 @@ pub fn plain(inl: &[Inline]) -> String {
                 | Inline::Sup(b)
                 | Inline::Sub(b)
                 | Inline::Link { body: b, .. }
-                | Inline::Span { body: b, .. } => go(b, s),
+                | Inline::Span { body: b, .. } => go(b, s, include_code),
                 Inline::Break => s.push(' '),
                 Inline::Image(_) | Inline::Media(_) | Inline::FootnoteRef(_) => {}
             }
         }
     }
-    go(inl, &mut s);
+    go(inl, &mut s, include_code);
     s
 }
 
@@ -163,7 +169,7 @@ enum F {
     Heading { level: u8, id: Option<String> },
     Quote { kind: Option<String>, title: Option<Vec<Inline>> },
     List { ordered: bool, start: u64, items: Vec<Item> },
-    Item { task: Option<bool> },
+    Item { task: Option<bool>, manual: Option<Dir> },
     Footnote(String),
     Table { aligns: Vec<Align>, head: Vec<Vec<Inline>>, rows: Vec<Vec<Vec<Inline>>>, row: Vec<Vec<Inline>> },
     Cell,
@@ -222,22 +228,14 @@ impl<'a> B<'a> {
     /// The direction of a block with text `p`: an enclosing `::: {dir}` or
     /// `{lang}` block, else the text, else the document's (md.rs `directed`).
     fn dir(&self, p: &str) -> Dir {
-        for n in self.stack.iter().rev() {
-            if let F::Div(attrs) = &n.f {
-                for (k, v) in attrs.iter().rev() {
-                    match (k.as_str(), v.as_str()) {
-                        ("dir", "rtl") => return Dir::Rtl,
-                        ("dir", "ltr") => return Dir::Ltr,
-                        ("lang", l) if script::normalize_lang(l).is_some() => {
-                            let l = script::normalize_lang(l).unwrap();
-                            return if script::is_rtl_lang(&l) { Dir::Rtl } else { Dir::Ltr };
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        detect_dir(p).unwrap_or(self.env.base)
+        self.explicit_dir().or_else(|| detect_dir(p)).unwrap_or(self.env.base)
+    }
+
+    fn explicit_dir(&self) -> Option<Dir> {
+        self.stack.iter().rev().find_map(|node| match &node.f {
+            F::Div(attrs) => md::div_direction(attrs),
+            _ => None,
+        })
     }
 
     fn media(&mut self, typst: String, packages: Vec<&'static str>, inline: bool, tight: bool) -> usize {
@@ -245,7 +243,7 @@ impl<'a> B<'a> {
         self.doc.media.len() - 1
     }
 
-    fn start(&mut self, tag: Tag) {
+    fn start(&mut self, tag: Tag, manual: Option<Dir>) {
         match tag {
             Tag::Paragraph => self.push(F::Para),
             Tag::Heading { level, id, .. } => self.push(F::Heading {
@@ -281,7 +279,7 @@ impl<'a> B<'a> {
             }
             Tag::HtmlBlock => {}
             Tag::List(start) => self.push(F::List { ordered: start.is_some(), start: start.unwrap_or(1), items: vec![] }),
-            Tag::Item => self.push(F::Item { task: None }),
+            Tag::Item => self.push(F::Item { task: None, manual }),
             Tag::FootnoteDefinition(l) => self.push(F::Footnote(l.to_string())),
             Tag::Table(al) => self.push(F::Table {
                 aligns: al
@@ -375,13 +373,23 @@ impl<'a> B<'a> {
             },
             F::Code { lang, text } => self.code(&lang, &text),
             F::List { ordered, start, items } => self.block(Block::List { ordered, start, items }),
-            F::Item { task } => {
+            F::Item { task, manual } => {
                 let mut bl = blocks;
                 if !inl.is_empty() {
                     let dir = self.dir(&plain(&inl));
                     bl.push(Block::Para { dir, body: inl });
                 }
-                let dir = self.dir(&blocks_plain(&bl));
+                let text = bl.iter().filter_map(|block| match block {
+                    Block::Para { body, .. } | Block::Heading { body, .. } => Some(prose(body, false)),
+                    _ => None,
+                }).collect::<Vec<_>>().join(" ");
+                let dir = manual.or_else(|| self.explicit_dir())
+                    .or_else(|| detect_dir(&md::visible_direction_text(&text))).unwrap_or(self.env.base);
+                for block in &mut bl {
+                    if let Block::Para { dir: item_dir, .. } | Block::Heading { dir: item_dir, .. } = block {
+                        *item_dir = dir;
+                    }
+                }
                 if let F::List { items, .. } = &mut self.top().f {
                     items.push(Item { task, dir, blocks: bl });
                 }
@@ -621,9 +629,10 @@ fn caption_of(alt: &str, url: &str) -> Option<String> {
 fn run_all(b: &mut B, src: &str) {
     let mut pre = md::preprocess(src);
     md::separate_table_prose(&mut pre);
-    for ev in Parser::new_ext(&pre, md::markdown_options()) {
+    let directions = md::prepare_list_directions(&mut pre, &mut []);
+    for (ev, range) in Parser::new_ext(&pre, md::markdown_options()).into_offset_iter() {
         match ev {
-            Event::Start(t) => b.start(t),
+            Event::Start(t) => b.start(t, directions.get(&range.start).copied()),
             Event::End(t) => b.end(t),
             Event::Text(t) => {
                 if let F::Code { text, .. } = &mut b.top().f {
@@ -653,8 +662,10 @@ fn run_all(b: &mut B, src: &str) {
             Event::HardBreak => b.inline(Inline::Break),
             Event::Rule => b.block(Block::Rule),
             Event::TaskListMarker(done) => {
-                if let Some(n) = b.stack.iter_mut().rev().find(|n| matches!(n.f, F::Item { .. })) {
-                    n.f = F::Item { task: Some(done) };
+                if let Some(F::Item { task, .. }) = b.stack.iter_mut().rev().find_map(|n| {
+                    matches!(n.f, F::Item { .. }).then_some(&mut n.f)
+                }) {
+                    *task = Some(done);
                 }
             }
         }
@@ -728,4 +739,35 @@ pub fn build(body: &str, env: &Env) -> Doc {
 /// Does the text need an Arabic-script font (for embedding one in HTML)?
 pub fn has_rtl(text: &str) -> bool {
     text.chars().any(is_rtl_char)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_direction_contract() {
+        let cases: Vec<(String, Vec<String>)> = serde_json::from_str(include_str!("../render/list_dir_cases.json")).unwrap();
+        let rendered = Rendered::new();
+        let env = Env { base: Dir::Ltr, rendered: &rendered, resolve_image: &|_| None, resolve_note: &|_| None };
+        fn collect(blocks: &[Block], out: &mut Vec<&'static str>) {
+            for block in blocks {
+                match block {
+                    Block::List { items, .. } => for item in items {
+                        out.push(if item.dir == Dir::Rtl { "rtl" } else { "ltr" });
+                        collect(&item.blocks, out);
+                    },
+                    Block::Div { blocks, .. } | Block::Quote { blocks } => collect(blocks, out),
+                    _ => {}
+                }
+            }
+        }
+        for (markdown, expected) in cases {
+            let doc = build(&markdown, &env);
+            let mut actual = Vec::new();
+            collect(&doc.blocks, &mut actual);
+            assert_eq!(actual, expected, "{markdown}");
+            assert!(!format!("{:?}", doc.blocks).contains("notez:list-dir="), "{markdown}");
+        }
+    }
 }

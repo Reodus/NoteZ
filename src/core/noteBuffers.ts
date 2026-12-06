@@ -64,7 +64,7 @@ export async function save(path: string, force = false) {
   }
   if (!force && b.content === b.saved) return;
   const content = b.content;
-  const job = ipc.write(path, content, vault).then(() => {
+  const job = ipc.write(path, content, vault, false).then(() => {
     if (root() === vault && state.buffers[path] === b) setState("buffers", path, "saved", content);
     app.events.emit("note:saved", { path });
   });

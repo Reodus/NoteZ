@@ -85,3 +85,81 @@ Enter in the rendered document title now commits YAML and focuses the first body
 For the Windows 1.0.3 reading failure, the harness now selects the exact target while requesting its scroll, matching application navigation and keeping that position rendered while CodeMirror measures virtualized paragraphs. It moves the caret back to the beginning before the actual mouse click and still requires the target to stay visible, the click to land in the requested paragraph, typing to leave the caret visible, and undo to restore the exact source. No reachability or wheel assertions are skipped or relaxed.
 
 Linux validation passed the full Electron UI suite, default reading at 1280/900px (264 wheel steps and eight click/type/undo cases), and 24px reading at 900px (346 wheel steps and four edit cases). Type-checking, the Vite build, direction, comments and stability checks also passed. The rapid tab/remount setup still emits the previously documented geometry warnings; continuous reading emitted none. Windows CI and release packaging must verify their own results after the version tag is pushed.
+
+## Interface and Markdown audit
+
+Each row names the trigger and expected result. The check column names a
+specific automated assertion where one is present. Manual rows are coverage
+gaps and require a disposable vault. On Linux the audit runs through
+`npm run test:ui` in English and Persian. CI still uses Xvfb by default.
+
+| ID | Trigger and acceptance criterion | Check |
+| --- | --- | --- |
+| A1 | Export Markdown to the source or a hard-link alias. The original bytes remain unchanged. | `markdown_export_rejects_source_alias`, audit A1 |
+| A2 | A note write fails, then the user undoes to the saved version. Flush never replays the older failed write. | Stability A2 |
+| A3 | Edit the source block while creating its link. Rebase a safe edit or cancel without discarding changes. | Audit A3 safe rebase and cancellation |
+| A4 | Change tabs before Clipboard Cut/Paste resolves. No edit reaches the new tab. | Audit A4 delayed paste; delayed cut manual |
+| A5 | Import into a CRLF note while editing above the insertion point. Preserve line endings and rebase the range. | Stability A5, existing CRLF and attachment cases |
+| A6 | Leave a table while importing a file. The original cell receives the link or the saved link is offered explicitly. | Audit A6 delayed import to original CRLF cell; removed cell manual |
+| A7 | Move a note away from a relative outgoing target. The target still resolves. | `move_rebases_explicit_relative_links_leaving_the_note`, audit A7 |
+| A8 | Move an open tab and fail a rewrite after the rename. The UI reconciles to the actual path and reports any incomplete rollback. | Audit A8 success path; rollback injection pending |
+| A9 | Switch tabs with dirty database source, then change the file on disk. Keep the draft and flag the conflict. | Audit A9 |
+| A10 | Capture to the open read-only note. The new entry persists in that note. | Audit A10 |
+| A11 | Remove a single added file from Snapshot. Confirm, snapshot the old state and remove only that file. | Core `snapshots_diff_and_restore`; dialog path manual |
+| A12 | Duplicate a dirty note or its folder. The copy contains the latest saved bytes. | Audit A12 dirty note; folder and failure manual |
+| A13 | Select a PDF annotation and move focus to the sidebar. Delete does not remove it. | Manual |
+| A14 | Change an existing graph link on disk. New data appears while surviving nodes retain position. | Manual |
+| A15 | Clear or change search while an earlier request is pending. Old hits, errors and loading state cannot win. | Audit A15 stale error after fresh result; Clear and Vault context manual |
+| A16 | Open a line result from Preview only. The active editor reaches the requested line. | Audit A16 |
+| A17 | Classify a dotted folder and extensionless file by filesystem type. | Audit A17 |
+| A18 | Create Vault with a nonempty folder containing no notes. No Welcome note is written. | Manual native dialog |
+| A19 | Remove and recreate the same attachment path. The file viewer recovers. | Manual file watcher |
+| A20 | Change an open background attachment. The unrelated foreground PDF is not remounted. | Manual file watcher |
+| A21 | Read two PDFs at the same relative path in different vaults and follow a page link. Position is isolated and the link is consumed. | Manual |
+| A22 | Ctrl/Cmd-click a Markdown link label in Source. The intended target opens. | Manual editor input |
+| A23 | Copy embed links for same-named assets in two folders. The links resolve distinctly. | Audit A23 for root and nested copies |
+| A24 | Select a view in one of two embeds. The other embed retains its declared view. | Manual |
+| A25 | Move or edit a Task after a query result loads. Reject the old revision and refresh the checkbox. | Core `query_blocks` covers the result; race manual |
+| A26 | Reject a database write. The saved source and draft stay distinct and retry remains possible. | Audit A26 |
+| A27 | Press Space/Enter on a focused flashcard control. The control's own action wins. | Manual keyboard |
+| A28 | Fail a flashcard restore. The same Undo can be retried and Grade is serialized. | Manual failure injection |
+| A29 | Review a card sourced from another directory. Local assets and links use the card's path. | Manual |
+| A30 | Record and display Ctrl/Cmd plus minus. Parsing retains the minus key. | Stability A30; physical key manual |
+| A31 | Browse for an in-vault directory. The platform-relative path is accepted and a similarly named sibling is excluded. | Audit A31 on Linux; configured on macOS and Windows |
+| A32 | Close tabs visually right of a tab in RTL. Only those tabs close. | Manual |
+| A33 | Tab through Command Palette and dismiss it. Focus stays in the palette and then returns. | Audit A33 Tab, Shift-Tab and Escape |
+| A34 | Pick a Help result on the current page. Scroll to its heading. | Manual |
+| A35 | Render two physical page sizes and then reuse both SVGs by hash. Each page keeps its own width. | `cached_preview_keeps_physical_page_sizes`; visual zoom manual |
+| A36 | Apply Page setup in preview-only layout. The note buffer changes and persists. | Audit A36 Preview only write and Read only guard |
+| B1 | Mix English and Persian siblings and children. Direction follows each item and its continuations. | `list_direction_contract`, audit B1, editor modes |
+| B2 | Use aliases, URL, code and image markup in items. Only visible prose votes for direction. | Shared list fixture and editor modes |
+| B3 | Begin English text with Persian digits. The number does not set direction. | Shared list fixture |
+| B4 | Wrap a list inside a quote/callout. Marker and continuation use the logical start edge. | Shared quote fixture and audit B4 marker/border geometry; continuation geometry manual |
+| B5 | Start numbering at 7, repeat raw 1s, and mix in a checkbox. Rendered numbers continue and the task retains its ordinal. | Audit B5 and core list rendering; full cross-format visual manual |
+| B6 | Combine normal bullets with tasks in HTML and Word. Normal items retain markers. | Audit B6 rendered editor markers; full export comparison manual |
+| B7 | Render a quoted table. Keep the original column count and preserve quote syntax when editing. | Audit B7 display; quoted-table write manual |
+| B8 | Format a cell with underscore emphasis and literal code. Formatting stops at code boundaries. | Audit B8 |
+| B9 | Render a span with explicit direction or alignment. Live/Read use those attributes after syntax is hidden. | Audit B9 direction, alignment and language |
+| B10 | Render one-character highlight, underline, superscript, subscript and Setext. No unintended literal marks. | Audit B10 |
+| B11 | Put comment delimiters in a fenced example. The example stays visible. | Audit B11 code/comment ranges |
+| B12 | Put a footnote reference in a hidden comment. The first visible reference has number 1. | Audit B12 |
+| B13 | End frontmatter with trailing space or after 200 lines. Live still constructs the Properties card. | Audit B13 long and spaced frontmatter |
+| B14 | Embed a note containing a relative image from another directory. Resolve from the embedded note's path. | Audit B14 both Markdown image syntaxes; hover manual |
+| B15 | Move the cursor off a chart while in Source. The complete fence stays visible. | Audit B15 Source and Read only toggles |
+| B16 | Change the UI theme with a diagram open. Its SVG is rendered for the new theme. | Audit B16 renderer theme change; Mermaid-specific appearance manual |
+| Direction control | Select several items and set a direction. The exact directives persist and Auto removes them. | Audit multi-selection save and portable Markdown; toolbar, context menu and Undo manual |
+
+Linux verification passed TypeScript, Vite, `test:dir`, `test:comments`,
+`test:stability`, `test:asm`, and the focused Electron audit. The complete
+Electron suite passed in English and Persian using disposable vaults and
+headless Chromium. The reading suite passed at 1280 and 900 pixels, covering
+220 wheel steps and eight click/type/undo cases. The Rust suite reported 115
+passed and five ignored. Windows and macOS results remain pending CI.
+
+Before merging future changes to asynchronous writes, cover the captured
+destination and a late response. For Markdown syntax or direction, cover
+Live and the affected export using a shared fixture. Require the relevant
+checks for changes that can lose data, write to the wrong destination, or
+regress supported exports. Manual cases in the table require separate
+verification, including failure during rollback and inspection of markers
+across export formats.

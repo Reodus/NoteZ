@@ -117,6 +117,8 @@ export function setFrontmatterText(text: string, key: string, value: unknown): s
   else doc.set(key, doc.createNode(value, { flow: Array.isArray(value) && value.every((x) => typeof x !== "object") && value.length <= 6 }));
   let yaml = doc.toString({ lineWidth: 0, flowCollectionPadding: false });
   if (yaml.trim() === "{}" || yaml.trim() === "null") yaml = "";
-  if (r) return yaml.trim() ? text.slice(0, r.from) + yaml + text.slice(r.to) : text.slice(r.bodyStart).replace(/^\n/, "");
-  return yaml.trim() ? `---\n${yaml}---\n\n${text}` : text;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  if (eol === "\r\n") yaml = yaml.replace(/\n/g, eol);
+  if (r) return yaml.trim() ? text.slice(0, r.from) + yaml + text.slice(r.to) : text.slice(r.bodyStart).replace(/^\r?\n/, "");
+  return yaml.trim() ? `---${eol}${yaml}---${eol}${eol}${text}` : text;
 }

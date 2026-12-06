@@ -147,7 +147,7 @@ export function editorLineDirection(state: EditorState, pos: number) {
   const { doc } = state;
   const line = doc.lineAt(pos);
   const forced = mathBlockLines(doc, line.number).has(line.number) ? "ltr" :
-    explicitDirAt(doc, line.number) ?? listLines(state).get(line.number)?.direction ?? null;
+    listLines(state).get(line.number)?.direction ?? explicitDirAt(doc, line.number) ?? null;
   return lineDirection(line.text, forced);
 }
 
@@ -183,19 +183,21 @@ function build(view: EditorView): Decos {
       if (line.number <= lastLine) continue;
       lastLine = line.number;
       const list = lists.get(line.number);
-      const forced = math.has(line.number) ? "ltr" : dirs[line.number] ?? list?.direction ?? null;
+      const forced = math.has(line.number) ? "ltr" : list?.direction ?? dirs[line.number] ?? null;
       const dir = lineDirection(line.text, forced);
       const rtl = dir === "rtl";
       lines.add(line.from, line.from, rtl ? rtlDir : dir === "ltr" ? ltrDir : autoDir);
       const marks: [number, number, Decoration][] = rtl ? ltrRanges(line.text).map(([a, b]) => [a, b, ltrRun]) : [];
       if (list?.item) {
-        const { marker, ordered, taskMarker } = list.item;
+        const { marker, number, taskMarker } = list.item;
         const first = doc.lineAt(marker.from);
-        const lead = doc.sliceString(first.from, marker.from);
+        const prefix = doc.sliceString(first.from, marker.from);
+        const lead = prefix.replace(/(?:> ?)+/g, "");
         if (/^[ \t]*$/.test(lead)) {
-          const markerWidth = ordered ? (marker.to - marker.from) * 0.6 + 0.8 : 1.5;
+          const ordered = number !== null;
+          const markerWidth = ordered ? (Math.max(marker.to - marker.from, String(number).length + 1)) * 0.6 + 0.8 : 1.5;
           const indent = indentation(lead, view.state.tabSize);
-          const rendered = indent + (taskMarker ? 1.8 : markerWidth);
+          const rendered = indent + (taskMarker ? 1.8 + (ordered ? markerWidth : 0) : markerWidth);
           const source = indent + markerWidth + (taskMarker ? 2.4 : 0);
           const continuation = list.continuation ? indentation(/^[ \t]*/.exec(line.text)![0], view.state.tabSize) : 0;
           const style = `--list-prefix-source:${source}em;--list-prefix-live:${rendered}em;--list-continuation:${continuation}em`;

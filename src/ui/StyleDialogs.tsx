@@ -3,7 +3,7 @@ import { createStore, reconcile, unwrap } from "solid-js/store";
 import { Check, Copy, RotateCcw, Bold as BoldIcon, Italic as ItalicIcon, Underline as UnderlineIcon } from "lucide-solid";
 import { notify } from "../core/app";
 import { ipc, TextStyle, PageStyle, HeaderFooter, Theme } from "../core/ipc";
-import { editorView, state, refreshActiveTheme, prefs, setPrefs } from "../core/store";
+import { editorView, state, refreshActiveTheme, prefs, setPrefs, root, save as saveNote } from "../core/store";
 import { readFrontmatter, setFrontmatter, setFrontmatterText } from "../core/frontmatter";
 import { applyText } from "../core/blocks";
 import { runPreview } from "../core/render";
@@ -386,7 +386,10 @@ function HFEditor(props: { label: string; value: HeaderFooter; onChange: (v: Hea
 }
 
 export function PageSetupDialog(props: { onClose: () => void }) {
+  const path = state.active, vault = root();
   const [scope, setScope] = createSignal<"note" | "theme">(isTypst() ? "theme" : "note");
+  const canEditNote = () => !!path && root() === vault && state.active === path &&
+    !!state.buffers[path] && prefs.editorMode !== "read";
   const themeId = docThemeId();
   const [pg, setPg] = createStore<PageStyle>({});
   const [margins, setMargins] = createStore({ top: "", right: "", bottom: "", left: "" });
@@ -411,11 +414,12 @@ export function PageSetupDialog(props: { onClose: () => void }) {
     const page: PageStyle = { ...unwrap(pg), margin };
     try {
       if (scope() === "note") {
-        const view = editorView();
-        if (view) {
-          setFrontmatter(view, ["page"], diff(page, theme.page));
-          setFrontmatter(view, ["lang"], lang() && lang() !== theme.lang ? lang() : null);
-        }
+        if (!path || !canEditNote()) return;
+        const overrides = diff(page, theme.page);
+        const original = state.buffers[path].content;
+        const next = setFrontmatterText(original, "page", Object.keys(overrides).length ? overrides : null);
+        applyText(path, setFrontmatterText(next, "lang", lang() && lang() !== theme.lang ? lang() : null), "change.pageSetup");
+        await saveNote(path);
       } else {
         const th: Theme = structuredClone(unwrap(theme));
         th.page = page;
@@ -446,7 +450,7 @@ export function PageSetupDialog(props: { onClose: () => void }) {
           <ScopeSwitch scope={scope()} onChange={setScope} themeId={themeId} />
           <div class="spacer" />
           <button class="btn" onClick={props.onClose}>{t("Cancel")}</button>
-          <button class="btn primary" onClick={save}><Check size={15} /> {t("Apply")}</button>
+          <button class="btn primary" disabled={!base() || (scope() === "note" && !canEditNote())} onClick={save}><Check size={15} /> {t("Apply")}</button>
         </>
       }
     >

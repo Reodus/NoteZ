@@ -188,6 +188,7 @@ export interface PreviewResult {
   /** SVG per page; null = unchanged, the caller's page with the same hash. */
   pages: (string | null)[];
   hashes: string[];
+  widths_pt: number[];
   diagnostics: Diagnostic[];
   millis: number;
   notes: string[];
@@ -286,11 +287,15 @@ export const ipc = {
   tree: () => invoke<Entry[]>("list_tree"),
   notes: () => invoke<string[]>("list_notes"),
   read: (path: string) => invoke<string>("read_note", { path }),
-  write: (path: string, content: string, vault = writeVault) => writes.write(JSON.stringify([vault, path]), content),
+  write: (path: string, content: string, vault = writeVault, retainFailure = true) =>
+    writes.write(JSON.stringify([vault, path]), content, retainFailure),
+  writeIfUnchanged: (path: string, content: string, vault: string, expected: string) =>
+    invoke<void>("write_if_unchanged", { path, content, vault, expected }),
   createNote: (path: string) => invoke<void>("create_note", { path }),
   createFolder: (path: string) => invoke<void>("create_folder", { path }),
   /** Rename/move; with `updateLinks`, rewrites links to it. Returns the notes rewritten. */
-  rename: (from: string, to: string, updateLinks = false) => invoke<string[]>("rename_entry", { from, to, update_links: updateLinks }),
+  rename: (from: string, to: string, updateLinks = false) =>
+    invoke<{ path: string; changed: string[]; error: string | null }>("rename_entry", { from, to, update_links: updateLinks }),
   /** How many notes link to `path` (or into it, for a folder). */
   linkRefs: (path: string) => invoke<number>("link_refs", { path }),
   linkInfo: () => invoke<LinkInfo[]>("link_info"),
@@ -328,7 +333,7 @@ export const ipc = {
   /** The `^id` of the block at `line` (1-based), added when missing: written to
    * the note, or (when `text` is given) returned as the note's new text. */
   blockId: (path: string, line: number, text?: string, id?: string) =>
-    invoke<{ id: string; text: string | null; changed: boolean }>("block_id", { path, line, text: text ?? null, id: id ?? null }),
+    invoke<{ id: string; text: string | null; changed: boolean; start: number; end: number }>("block_id", { path, line, text: text ?? null, id: id ?? null }),
   /** Resolve a link written in note `from` (`Note#^id`, `Note#Heading`, `#^id`). */
   noteSection: (from: string, link: string) => invoke<Section | null>("note_section", { from, link }),
   replacePreview: (opts: ReplaceOpts, exclude: string[] = []) => invoke<FileChanges[]>("replace_preview", { opts, exclude }),
@@ -414,7 +419,7 @@ export interface BaseResult {
   view: number;
   type: string;
   columns: { id: string; name: string; editable: boolean }[];
-  rows: { path: string; cells: BaseCell[]; group?: string; group_value?: BaseCell; image?: BaseCell; lines?: [number, string][] }[];
+  rows: { path: string; cells: BaseCell[]; group?: string; group_value?: BaseCell; image?: BaseCell; lines?: [number, string][]; revision?: string }[];
   total: number;
   group_by?: string;
   groups: string[];

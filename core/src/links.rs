@@ -270,11 +270,19 @@ pub fn plan_rename(idx: &Index, root: &Path, from: &str, to: &str) -> Vec<(Strin
         for ScannedLink { target: std::ops::Range { start: s, end: e }, wiki, angle, .. } in scan(&text) {
             let raw = &text[s..e];
             let Some((target, kind)) = r.resolve_link(note, raw, !wiki) else { continue };
-            let Some(new_path) = moved(&target, from, to) else { continue };
+            let moved_target = moved(&target, from, to);
+            let moved_relative_source = dir_of(note) != note_dir_after &&
+                (explicit_relative(raw.trim()) || matches!(kind, Kind::Dir) || (!wiki && !raw.starts_with('/') && matches!(kind, Kind::Root)));
+            if moved_target.is_none() && !moved_relative_source { continue; }
+            let new_path = moved_target.unwrap_or_else(|| target.clone());
+            if moved_relative_source && (explicit_relative(raw.trim()) || kind == Kind::Dir) &&
+                relative_path(dir_of(note), &target) == relative_path(&note_dir_after, &new_path) {
+                continue;
+            }
             let keep_ext = has_ext(raw.trim()) || !r.is_note(&target);
             let as_path = |p: &str| if keep_ext { p.to_string() } else { p.trim_end_matches(".md").to_string() };
             let mut new = match kind {
-                _ if explicit_relative(raw.trim()) => as_path(&relative_path(&note_dir_after, &new_path)),
+                _ if explicit_relative(raw.trim()) || moved_relative_source => as_path(&relative_path(&note_dir_after, &new_path)),
                 // `![[pic.png]]` stays a bare file name while it is unique.
                 _ if wiki && attachment && stem_unique && !raw.contains('/') => new_path.rsplit('/').next().unwrap_or(&new_path).to_string(),
                 Kind::Stem if folder && !raw.contains('/') => continue, // bare names still resolve
@@ -469,6 +477,17 @@ mod tests {
         let plan: HashMap<_, _> = plan_rename(&idx, &dir, "f", "g/f2").into_iter().collect();
         assert_eq!(plan["a.md"], "[[g/f2/n]] [[n]] ![img](g/f2/pic.png) [z](g/f2/n.md)");
         assert!(!plan.contains_key("f/n.md"), "relative links inside the folder stay valid");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn move_rebases_explicit_relative_links_leaving_the_note() {
+        let (dir, idx) = vault("outgoing", &[
+            ("moves/note.md", "[peer](./peer.md)\n"),
+            ("moves/peer.md", "original peer"),
+        ]);
+        assert_eq!(plan_rename(&idx, &dir, "moves/note.md", "destination/note.md"),
+            vec![("moves/note.md".into(), "[peer](../moves/peer.md)\n".into())]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

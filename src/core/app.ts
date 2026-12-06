@@ -2,6 +2,7 @@
 // `createApi()` wraps these into the object handed to plugins.
 import { createSignal } from "solid-js";
 import type { Extension } from "@codemirror/state";
+import { parseKey } from "./keys";
 
 type Handler<T> = (payload: T) => void;
 export type Disposer = () => void;
@@ -52,9 +53,9 @@ export interface Command {
 }
 
 function matchKey(spec: string, e: KeyboardEvent): boolean {
-  const parts = spec.split("-");
-  const key = parts.pop()!.toLowerCase();
-  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  const parsed = parseKey(spec);
+  const key = parsed.key.toLowerCase();
+  const mods = new Set(parsed.mods.map((p) => p.toLowerCase()));
   const mod = mods.has("mod") || mods.has("ctrl");
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
   // Shift changes e.key for symbols; also compare the physical key.

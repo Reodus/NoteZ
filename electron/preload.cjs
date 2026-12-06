@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("notezNative", {
   },
   core: (cmd, args) => call("core", cmd, args),
   startupArgs: () => call("startup-args"),
+  inspectPath: (target, vault, countEntries) => call("inspect-path", target, vault, countEntries),
   takeOpenedFiles: () => call("take-opened-files"),
   setCaptureShortcut: (accel, target) => call("capture-shortcut", accel, target),
   onCapture: (cb) => {

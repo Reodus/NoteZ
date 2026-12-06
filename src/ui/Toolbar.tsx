@@ -17,6 +17,7 @@ import {
   spanAttrsAt, listKindAt, blockFormattingAt, revealBlockFormatting,
 } from "../editor/format";
 import { editorLineDirection } from "../editor/bidi";
+import { listDirectionSelection, setListDirection } from "../editor/listLayout";
 import { platformKeys } from "../core/keys";
 import { CALLOUTS } from "../editor/livepreview";
 import { ColorGrid, ComboBox, Popover, SvgIcon } from "./primitives";
@@ -325,8 +326,23 @@ export default function Toolbar() {
                 title={t("Show block markup (lines {from}–{to})", { from: block.open, to: block.close ?? view()?.state.doc.lines ?? block.open })}
                 onClick={run(revealBlockFormatting)}><Braces size={16} /></Btn>}
             </Show>
-            <Btn title={t("Right-to-left paragraph")} active={ctx().dir === "rtl"} onClick={run((v) => setBlockAttr(v, "dir", ctx().dir === "rtl" ? null : "rtl"))}><PilcrowLeft size={16} /></Btn>
-            <Btn title={t("Left-to-right paragraph")} active={ctx().dir === "ltr"} onClick={run((v) => setBlockAttr(v, "dir", ctx().dir === "ltr" ? null : "ltr"))}><PilcrowRight size={16} /></Btn>
+            <Show when={(ctx(), view() && listDirectionSelection(view()!.state))} fallback={
+              <>
+                <Btn title={t("Right-to-left paragraph")} active={ctx().dir === "rtl"} onClick={run((v) => setBlockAttr(v, "dir", ctx().dir === "rtl" ? null : "rtl"))}><PilcrowLeft size={16} /></Btn>
+                <Btn title={t("Left-to-right paragraph")} active={ctx().dir === "ltr"} onClick={run((v) => setBlockAttr(v, "dir", ctx().dir === "ltr" ? null : "ltr"))}><PilcrowRight size={16} /></Btn>
+              </>
+            }>
+              {(direction) => <select class="input" aria-label={t("List item direction")} value={direction()}
+                onChange={(e) => {
+                  const v = view(), value = e.currentTarget.value;
+                  if (v && value !== "mixed") setListDirection(v, value === "rtl" || value === "ltr" ? value : null);
+                }}>
+                <option value="auto">{t("Automatic direction")}</option>
+                <option value="rtl">{t("Right to left")}</option>
+                <option value="ltr">{t("Left to right")}</option>
+                <option value="mixed" disabled>{t("Mixed directions")}</option>
+              </select>}
+            </Show>
           </Show>
         </>
       ),

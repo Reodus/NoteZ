@@ -237,6 +237,11 @@ function Snapshots() {
         removeAdded = await ask(tn(added.length, "{n} file was added since the snapshot. Remove it too?", "{n} files were added since the snapshot. Remove them too?"), {
           title: t("Files added since"), kind: "warning", okLabel: t("Remove"), cancelLabel: t("Keep"),
         });
+    } else if (paths.some((p) => added.some((change) => change.path === p))) {
+      removeAdded = await ask(t("Remove {path}?", { path: paths[0] }), {
+        title: t("Restore snapshot"), kind: "warning", okLabel: t("Remove"), cancelLabel: t("Cancel"),
+      });
+      if (!removeAdded) return;
     }
     setBusy(true);
     try {

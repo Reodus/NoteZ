@@ -396,8 +396,8 @@ fn fresh_id(text: &str, seed: u64) -> String {
 }
 
 /// The id of the block at `line` (0-based), adding one when it has none:
-/// returns the id and the note's new text when it changed.
-pub fn ensure_id(text: &str, line: usize, seed: u64, want: Option<&str>) -> Option<(String, Option<String>)> {
+/// returns the id, new text when changed, and the block's inclusive line range.
+pub fn ensure_id(text: &str, line: usize, seed: u64, want: Option<&str>) -> Option<(String, Option<String>, std::ops::RangeInclusive<usize>)> {
     let blocks = parse(text);
     // The innermost block on that line (a nested item rather than its parent).
     let b = blocks
@@ -407,8 +407,10 @@ pub fn ensure_id(text: &str, line: usize, seed: u64, want: Option<&str>) -> Opti
             b.start <= line && line <= last.max(b.id_line.unwrap_or(0))
         })
         .min_by_key(|b| b.end - b.start)?;
+    let end = if matches!(b.kind, "item" | "task") { b.own_end } else { b.end };
+    let range = b.start..=end.max(b.id_line.unwrap_or(end));
     if let Some(id) = &b.id {
-        return Some((id.clone(), None));
+        return Some((id.clone(), None, range));
     }
     let valid = |w: &&str| !w.is_empty() && w.len() <= 64 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let id = match want.filter(valid) {
@@ -435,7 +437,7 @@ pub fn ensure_id(text: &str, line: usize, seed: u64, want: Option<&str>) -> Opti
     if text.ends_with('\n') {
         out.push('\n');
     }
-    Some((id, Some(out)))
+    Some((id, Some(out), range))
 }
 
 // ------------------------------------------------------------ backlinks
@@ -664,14 +666,14 @@ mod tests {
 
     #[test]
     fn adds_ids() {
-        let (id, t) = ensure_id(NOTE, 6, 1, None).unwrap();
+        let (id, t, _) = ensure_id(NOTE, 6, 1, None).unwrap();
         assert_eq!((id.as_str(), t), ("p1", None));
-        let (id, t) = ensure_id(NOTE, 9, 1, None).unwrap();
+        let (id, t, _) = ensure_id(NOTE, 9, 1, None).unwrap();
         let t = t.unwrap();
         assert!(t.contains(&format!("  - nested ^{id}\n")), "{t}");
-        let (id, t) = ensure_id(NOTE, 19, 7, None).unwrap();
+        let (id, t, _) = ensure_id(NOTE, 19, 7, None).unwrap();
         assert!(t.unwrap().contains(&format!("> more\n\n^{id}\n\n```")));
-        let (id, t) = ensure_id(NOTE, 26, 3, Some("mine")).unwrap();
+        let (id, t, _) = ensure_id(NOTE, 26, 3, Some("mine")).unwrap();
         assert_eq!(id, "mine");
         assert!(t.unwrap().ends_with("text ^mine\n"));
     }

@@ -760,3 +760,16 @@ $inline$   $$ display $$   ```math   ```chart   ```flow   ```mindmap
 ```timeline   ```mermaid   ```diagram   ```draw   ```typst
 <!-- pagebreak -->   <!-- toc -->   <br>
 ```
+
+### Direction of list items
+
+Each list item follows its own visible text. An English child item can run
+left-to-right inside a Persian list. Continuation lines follow their item.
+The surrounding `::: {dir=…}` or `::: {lang=…}` sets a default for items inside
+it. In Source or Live, put the cursor in an item or select several items and
+choose **List item direction** in the toolbar or context menu. Choose
+**Automatic direction** to remove the override.
+
+NoteZ stores an override in the Markdown, between the list marker (and any
+task checkbox) and the text. Live, Read only, PDF, HTML and Word use the
+override. Portable Markdown preserves it as a comment for reopening in NoteZ.

@@ -6,7 +6,11 @@ import { commentField } from '../src/editor/commentRanges.ts';
 import { moveInTree, removeFromTree } from '../src/core/bookmarkTree.ts';
 import { createWriteQueue } from '../src/core/writeQueue.ts';
 import { startResize } from '../src/ui/resize.ts';
+
+import { mapUnchangedRange } from '../src/core/textChange.ts';
+import { fmtKey, parseKey } from '../src/core/keys.ts';
 import { revealEditorPosition } from '../src/editor/navigation.ts';
+
 
 const c = { id:'c', from:{line:1,ch:0}, to:{line:1,ch:3}, quote:'AAA', body:'Review', created:'',updated:'',resolved:false,replies:[] };
 const field=commentField(()=>[c]);
@@ -33,6 +37,15 @@ const queue=createWriteQueue(async(_p,text)=>{if(text==='old')await gate;writes.
 const old=queue.write('A','old'), latest=queue.write('A','new');await Promise.resolve();assert.deepEqual(writes,[]);release();await Promise.all([old,latest]);assert.deepEqual(writes,['old','new']);
 let fails=true;const retry=createWriteQueue(async()=>{if(fails)throw Error('disk full');});
 await assert.rejects(retry.write('A','keep me'));await assert.rejects(retry.flush());fails=false;await retry.flush();
+let attempts = 0;
+const noteWrites = createWriteQueue(async () => { attempts++; throw Error('disk full'); });
+await assert.rejects(noteWrites.write('A', 'undone edit', false));
+await noteWrites.flush();
+assert.equal(attempts, 1, 'A2 obsolete note snapshots are not replayed');
+assert.deepEqual(mapUnchangedRange('first\nsecond', 'new\nfirst\nsecond', 6, 12), { from: 10, to: 16 }, 'A5 edits before attachment rebase the destination');
+assert.equal(mapUnchangedRange('first\nsecond', 'first\nreplacement', 6, 12), null, 'A5 edits touching the attachment selection invalidate it');
+assert.deepEqual(parseKey('Mod--'), { key: '-', mods: ['Mod'] }, 'A30 minus parses');
+assert.equal(fmtKey('Mod--'), 'Ctrl + -', 'A30 minus displays');
 // Pointer release before requestAnimationFrame must still commit the final width.
 for(const dir of ['ltr','rtl']){
  const handlers=new Map<string,Function>();let raf:Function|null=null,width=0,captured=false;

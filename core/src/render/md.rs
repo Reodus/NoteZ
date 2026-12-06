@@ -32,10 +32,8 @@ use super::script::{self, is_rtl_char};
 /// Direction of a word or text: that of its first strong character, if any.
 fn first_strong(text: &str) -> Option<Dir> {
     text.chars().find_map(|c| {
-        if is_rtl_char(c) {
-            Some(Dir::Rtl)
-        } else if c.is_alphabetic() {
-            Some(Dir::Ltr)
+        if c.is_alphabetic() && !unicode_normalization::char::is_combining_mark(c) {
+            Some(if is_rtl_char(c) { Dir::Rtl } else { Dir::Ltr })
         } else {
             None
         }
@@ -58,10 +56,8 @@ pub fn detect_dir(text: &str) -> Option<Dir> {
                 let d = if c.is_whitespace() {
                     prev = None;
                     continue;
-                } else if is_rtl_char(c) {
-                    Dir::Rtl
-                } else if c.is_alphabetic() {
-                    Dir::Ltr
+                } else if c.is_alphabetic() && !unicode_normalization::char::is_combining_mark(c) {
+                    if is_rtl_char(c) { Dir::Rtl } else { Dir::Ltr }
                 } else {
                     continue;
                 };
@@ -76,6 +72,57 @@ pub fn detect_dir(text: &str) -> Option<Dir> {
             Some(if rtl >= ltr { Dir::Rtl } else { Dir::Ltr })
         }
     }
+}
+
+/// Remove item directives before parsing the display text. A leading HTML
+/// comment would otherwise consume its trailing prose as an HTML block.
+pub(crate) fn prepare_list_directions(source: &mut String, synthetic_lines: &mut [usize]) -> HashMap<usize, Dir> {
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(<!--notez:list-dir=(rtl|ltr)-->[ \t]*)").unwrap()
+    });
+    let mut directions = HashMap::new();
+    if !source.contains("<!--notez:list-dir=") {
+        return directions;
+    }
+    let mut edits = Vec::new();
+    let mut removed = 0;
+    for (event, range) in Parser::new_ext(source, markdown_options()).into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::Item)) { continue; }
+        let line = source[range.clone()].lines().next().unwrap_or("");
+        let text = line.trim_start();
+        let Some(m) = PREFIX.captures(text) else { continue; };
+        let marker = m.get(1).unwrap();
+        let start = range.start + (line.len() - text.len()) + marker.start();
+        let end = start + marker.len();
+        directions.insert(range.start - removed, if &m[2] == "rtl" { Dir::Rtl } else { Dir::Ltr });
+        removed += end - start;
+        edits.push((start, end));
+    }
+    for line in synthetic_lines {
+        *line -= edits.iter().take_while(|(_, to)| *to <= *line).map(|(from, to)| to - from).sum::<usize>();
+    }
+    for (from, to) in edits.into_iter().rev() {
+        source.replace_range(from..to, "");
+    }
+    directions
+}
+
+pub(crate) fn div_direction(attrs: &[(String, String)]) -> Option<Dir> {
+    attrs.iter().rev().find_map(|(k, v)| match (k.as_str(), v.as_str()) {
+        ("dir", "rtl") => Some(Dir::Rtl),
+        ("dir", "ltr") => Some(Dir::Ltr),
+        _ => None,
+    }).or_else(|| {
+        let lang = attrs.iter().rev().find(|(k, _)| k == "lang")?;
+        script::normalize_lang(&lang.1).map(|v| if script::is_rtl_lang(&v) { Dir::Rtl } else { Dir::Ltr })
+    })
+}
+
+pub(crate) fn visible_direction_text(text: &str) -> std::borrow::Cow<'_, str> {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:https?://|www\.)[^\s<>]+").unwrap()
+    });
+    URL.replace_all(text, " ")
 }
 
 /// Pre-rendered blocks supplied by the frontend (Mermaid, plugin blocks):
@@ -415,8 +462,8 @@ enum Frame {
     Heading { level: usize, id: Option<String> },
     /// Callout type (`note`, `tip`…) or a plain quote.
     Quote(Option<String>),
-    List { start: Option<u64>, items: Vec<String>, tight: bool },
-    Item { task: Option<bool> },
+    List { start: Option<u64>, items: Vec<ListEntry>, tight: bool },
+    Item { task: Option<bool>, manual: Option<Dir> },
     Table { aligns: Vec<Alignment>, head: Vec<String>, rows: Vec<Vec<String>>, row: Vec<String>, in_head: bool },
     Cell,
     Code { lang: String },
@@ -432,6 +479,12 @@ enum Frame {
     Underline,
     Mark,
     Footnote,
+}
+
+struct ListEntry {
+    content: String,
+    dir: Dir,
+    task: Option<bool>,
 }
 
 struct Node {
@@ -508,14 +561,7 @@ impl<'a> Converter<'a> {
     /// A `dir` set on an enclosing `::: {dir=…}` block wins over detection
     /// (the block already sets it for its contents).
     fn directed(&self, plain: &str, content: String) -> String {
-        let explicit = self.stack.iter().rev().find_map(|n| match &n.frame {
-            Frame::Div(attrs) => attrs
-                .iter()
-                .rev()
-                .find(|(k, v)| (k == "dir" && (v == "rtl" || v == "ltr")) || (k == "lang" && script::normalize_lang(v).is_some())),
-            _ => None,
-        });
-        if explicit.is_some() {
+        if self.explicit_direction().is_some() {
             return content;
         }
         match detect_dir(plain) {
@@ -524,6 +570,17 @@ impl<'a> Converter<'a> {
             }
             _ => content,
         }
+    }
+
+    fn explicit_direction(&self) -> Option<Dir> {
+        self.stack.iter().rev().find_map(|node| match &node.frame {
+            Frame::Div(attrs) => div_direction(attrs),
+            _ => None,
+        })
+    }
+
+    fn in_item(&self) -> bool {
+        self.stack.iter().any(|node| matches!(node.frame, Frame::Item { .. }))
     }
 
     fn line_of(&self, offset: usize) -> usize {
@@ -550,8 +607,7 @@ impl<'a> Converter<'a> {
         self.stack.pop().expect("frame stack underflow")
     }
 
-    fn start(&mut self, tag: Tag, range: &Range<usize>) {
-        let _ = range;
+    fn start(&mut self, tag: Tag, range: &Range<usize>, directions: &HashMap<usize, Dir>) {
         match tag {
             Tag::Paragraph => self.push(Frame::Paragraph),
             Tag::Heading { level, id, .. } => {
@@ -584,7 +640,9 @@ impl<'a> Converter<'a> {
             }
             Tag::HtmlBlock => {}
             Tag::List(start) => self.push(Frame::List { start, items: vec![], tight: true }),
-            Tag::Item => self.push(Frame::Item { task: None }),
+            Tag::Item => self.push(Frame::Item { task: None,
+                manual: directions.get(&range.start).copied(),
+            }),
             Tag::FootnoteDefinition(_) => self.push(Frame::Footnote),
             Tag::Table(aligns) => self.push(Frame::Table {
                 aligns,
@@ -641,7 +699,7 @@ impl<'a> Converter<'a> {
         let start = Some(range.start);
         match frame {
             Frame::Paragraph => {
-                let body = self.directed(&plain, buf);
+                let body = if self.in_item() { buf } else { self.directed(&plain, buf) };
                 self.deliver(format!("{body}\n\n"), plain, start);
             }
             Frame::Heading { level, id } => {
@@ -670,8 +728,10 @@ impl<'a> Converter<'a> {
                             format!("#text(weight: \"bold\", fill: rgb(\"{color}\"))[{title}] \\\n")
                         };
                         let buf = buf.replace("<<nz-title>>", "");
+                        let dir = self.explicit_direction().or_else(|| detect_dir(&plain)).unwrap_or(self.base);
+                        let side = if dir == Dir::Rtl { "right" } else { "left" };
                         format!(
-                            "#block(width: 100%, inset: (x: 12pt, y: 9pt), radius: 4pt, fill: rgb(\"{color}\").lighten(90%), stroke: (left: 3pt + rgb(\"{color}\")))[{head}{buf}]\n\n"
+                            "#block(width: 100%, inset: (x: 12pt, y: 9pt), radius: 4pt, fill: rgb(\"{color}\").lighten(90%), stroke: ({side}: 3pt + rgb(\"{color}\")))[{head}{buf}]\n\n"
                         )
                     }
                 };
@@ -685,25 +745,43 @@ impl<'a> Converter<'a> {
                 self.deliver(s, String::new(), start);
             }
             Frame::List { start: num, items, tight } => {
-                let func = match num {
-                    Some(n) if n != 1 => format!("#enum(start: {n}, tight: {tight}"),
-                    Some(_) => format!("#enum(tight: {tight}"),
-                    None => format!("#list(tight: {tight}"),
-                };
-                let items: Vec<String> = items.into_iter().map(|i| format!("[{i}]")).collect();
-                let body = format!("{func}, {})", items.join(", "));
-                let body = self.directed(&plain, body);
-                self.deliver(format!("{body}\n\n"), plain, start);
-            }
-            Frame::Item { task } => {
-                let mut content = buf.trim_end().to_string();
-                if let Some(done) = task {
-                    let mark = if done { "☑" } else { "☐" };
-                    content = format!("{mark} {content}");
+                let mut out = String::new();
+                let mut first = 0;
+                while first < items.len() {
+                    let entry = &items[first];
+                    let marker = if num.is_none() { entry.task } else { None };
+                    let end = first + items[first..].iter().take_while(|item| {
+                        item.dir == entry.dir && (num.is_some() || item.task == marker)
+                    }).count();
+                    let func = match (num, marker) {
+                        (Some(n), _) if n + first as u64 != 1 => format!("#enum(start: {}, tight: {tight}", n + first as u64),
+                        (Some(_), _) => format!("#enum(tight: {tight}"),
+                        (None, Some(done)) => format!("#list(marker: [{}], tight: {tight}", if done { "☑" } else { "☐" }),
+                        (None, None) => format!("#list(tight: {tight}"),
+                    };
+                    let group = items[first..end].iter().map(|item| {
+                        let check = if num.is_some() { item.task.map(|done| if done { "☑ " } else { "☐ " }).unwrap_or("") } else { "" };
+                        format!("[{check}{}]", item.content)
+                    }).collect::<Vec<_>>().join(", ");
+                    let list = format!("{func}, {group})");
+                    if entry.dir != self.explicit_direction().unwrap_or(self.base) || self.in_item() {
+                        out.push_str(&format!("#[#set text(dir: {}, {})\n{list}]\n", dir_kw(entry.dir), lang_args(&plain, entry.dir, &self.lang)));
+                    } else {
+                        out.push_str(&list);
+                        out.push('\n');
+                    }
+                    first = end;
                 }
+                out.push('\n');
+                self.deliver(out, String::new(), start);
+            }
+            Frame::Item { task, manual } => {
+                let content = buf.trim_end().to_string();
+                let dir = manual.or_else(|| self.explicit_direction())
+                    .or_else(|| detect_dir(&visible_direction_text(&plain))).unwrap_or(self.base);
                 let loose = content.contains("\n\n");
                 if let Frame::List { items, tight, .. } = &mut self.top().frame {
-                    items.push(content);
+                    items.push(ListEntry { content, dir, task });
                     if loose {
                         *tight = false;
                     }
@@ -1257,7 +1335,8 @@ pub(crate) fn separate_table_prose(text: &mut String) -> Vec<usize> {
 
 pub fn convert(src: &str, opts: &Options2) -> Output {
     let mut pre = preprocess(src);
-    let synthetic_lines = separate_table_prose(&mut pre);
+    let mut synthetic_lines = separate_table_prose(&mut pre);
+    let directions = prepare_list_directions(&mut pre, &mut synthetic_lines);
     let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&pre, markdown_options()).into_offset_iter().collect();
 
     let mut line_starts = vec![0];
@@ -1307,7 +1386,7 @@ pub fn convert(src: &str, opts: &Options2) -> Output {
             }
             let mut c = new_conv(vec![0]);
             for (ev, r) in &events[i + 1..j.min(events.len())] {
-                run(&mut c, ev.clone(), r);
+                run(&mut c, ev.clone(), r, &directions);
             }
             let out = c.finish();
             packages.extend(out.packages);
@@ -1324,15 +1403,15 @@ pub fn convert(src: &str, opts: &Options2) -> Output {
     c.packages = packages;
     for (idx, (ev, r)) in events.into_iter().enumerate() {
         if !skip[idx] {
-            run(&mut c, ev, &r);
+            run(&mut c, ev, &r, &directions);
         }
     }
     c.finish()
 }
 
-fn run(c: &mut Converter, ev: Event, r: &Range<usize>) {
+fn run(c: &mut Converter, ev: Event, r: &Range<usize>, directions: &HashMap<usize, Dir>) {
     match ev {
-        Event::Start(tag) => c.start(tag, r),
+        Event::Start(tag) => c.start(tag, r, directions),
         Event::End(tag) => c.end(tag, r),
         Event::Text(t) => {
             if matches!(c.top().frame, Frame::Code { .. }) {
@@ -1345,7 +1424,7 @@ fn run(c: &mut Converter, ev: Event, r: &Range<usize>) {
         }
         Event::Code(t) => {
             let s = format!("#raw({})", q(&t));
-            c.inline(s, t.to_string());
+            c.inline(s, if c.in_item() { String::new() } else { t.to_string() });
         }
         Event::InlineMath(m) => {
             c.packages.insert("mitex");
@@ -1376,10 +1455,10 @@ fn run(c: &mut Converter, ev: Event, r: &Range<usize>) {
             Some(r.start),
         ),
         Event::TaskListMarker(done) => {
-            if let Frame::Item { task } = &mut c.top().frame {
+            if let Frame::Item { task, .. } = &mut c.top().frame {
                 *task = Some(done);
             } else if let Some(node) = c.stack.iter_mut().rev().find(|n| matches!(n.frame, Frame::Item { .. })) {
-                if let Frame::Item { task } = &mut node.frame {
+                if let Frame::Item { task, .. } = &mut node.frame {
                     *task = Some(done);
                 }
             }
@@ -1522,7 +1601,8 @@ mod tests {
     #[test]
     fn lists_tables_footnotes() {
         let out = conv("- a\n- [x] b\n\n| A | B |\n|:-|-:|\n| 1 | 2 |\n\nText[^n]\n\n[^n]: note\n");
-        assert!(out.contains("#list(tight: true, [a], [☑ b])"), "{out}");
+        assert!(out.contains("#list(tight: true, [a])"), "{out}");
+        assert!(out.contains("#list(marker: [☑], tight: true, [b])"), "{out}");
         assert!(out.contains("Text#footnote["), "{out}");
         assert!(out.contains("table(columns: 2, align: (left, right,)"), "{out}");
         assert!(out.contains("note]]"), "{out}");

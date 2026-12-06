@@ -565,6 +565,8 @@ pub struct Row {
     /// Query blocks: the matching lines (1-based line, text).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<(usize, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -878,6 +880,7 @@ fn run(files: &Files, sp: &Spec, view: Option<&str>, this: Option<&str>) -> Resu
                 group_value: group.as_ref().map(|_| if files.list.is_empty() { Json::Null } else { to_json(&ctx0, &h.group) }),
                 image: h.image,
                 lines: vec![],
+                revision: None,
             }
         })
         .collect();
@@ -1038,7 +1041,14 @@ pub fn query_block(idx: &Index, root: &Path, src: &str, this: Option<&str>, excl
     let out_rows = rows
         .into_iter()
         .map(|(i, lines, _, g)| {
+            use sha2::{Digest, Sha256};
             let ctx = ctx_for(i);
+            let source = idx.text(&files.list[i].path);
+            let revision = source.filter(|_| !lines.is_empty()).map(|text| format!("{:x}", Sha256::digest(text.as_bytes())));
+            let lines = if let Some(text) = source {
+                let full: Vec<_> = text.lines().collect();
+                lines.into_iter().map(|(line, snippet)| (line, full.get(line - 1).map(|s| s.to_string()).unwrap_or(snippet))).collect()
+            } else { lines };
             let gs = group.as_ref().map(|_| ctx.to_string(&g));
             if let Some(gs) = &gs {
                 if !groups.contains(gs) {
@@ -1052,6 +1062,7 @@ pub fn query_block(idx: &Index, root: &Path, src: &str, this: Option<&str>, excl
                 group_value: None,
                 image: None,
                 lines,
+                revision,
             }
         })
         .collect();

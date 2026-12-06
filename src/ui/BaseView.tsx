@@ -9,6 +9,7 @@ import {
   Table2, LayoutGrid, List, Columns3, ArrowUpDown, Group, Filter, Columns2, Plus, AlertTriangle, ArrowUp, ArrowDown, Check, Trash2, Pencil, Copy, FileText,
 } from "lucide-solid";
 import { app, notify } from "../core/app";
+import { baseDraftKey, baseDrafts, editBaseDraft, readBaseDraft, revertBaseDraft, saveBaseDraft } from "../core/baseDrafts";
 import { BaseCell, BaseResult, ipc, stem } from "../core/ipc";
 import { cellSource, cellText, editBase, parseInput, setNoteProperty, setViewOption, addView, removeView } from "../core/bases";
 import { fileSrc } from "../core/native";
@@ -61,8 +62,9 @@ function imageUrl(c: BaseCell): string | null {
 }
 
 export default function BaseView(props: BaseViewProps) {
-  const key = () => `${props.thisPath ?? ""}\u0000${props.kind}`;
-  const [vi, setVi] = createSignal<number | null>(chosen.get(key()) ?? null);
+  const key = () => JSON.stringify([root(), props.thisPath, props.kind]);
+  const [vi, setVi] = createSignal<number | null>(props.embedded ? null : chosen.get(key()) ?? null);
+  createEffect(on(key, () => setVi(props.embedded ? null : chosen.get(key()) ?? null), { defer: true }));
   const [tick, setTick] = createSignal(0);
   let timer = 0;
   const bump = () => {
@@ -109,7 +111,7 @@ export default function BaseView(props: BaseViewProps) {
     }
   };
   const pick = (i: number) => {
-    chosen.set(key(), i);
+    if (!props.embedded) chosen.set(key(), i);
     setVi(i);
   };
 
@@ -502,22 +504,39 @@ export default function BaseView(props: BaseViewProps) {
     );
   };
 
-  const toggleTask = async (path: string, line: number) => {
+  const toggleTask = async (path: string, line: number, expected: string, revision?: string) => {
+    const vault = root();
+    if (!vault) return;
     const buf = state.buffers[path];
     const text = buf?.content ?? (await ipc.read(path));
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+    if (root() !== vault || state.buffers[path] !== buf || (buf && buf.content !== text)) return;
     const lines = text.split("\n");
     const l = lines[line - 1];
-    if (l === undefined) return;
+    if (l === undefined || l.trimEnd() !== expected.trimEnd() || Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") !== revision) {
+      bump();
+      throw new Error(t("This task has changed. Check the refreshed results."));
+    }
     const m = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/.exec(l);
     if (!m) return;
     lines[line - 1] = m[1] + (m[2] === " " ? "x" : " ") + m[3] + l.slice(m[0].length);
     const next = lines.join("\n");
     if (buf) {
       const { applyText } = await import("../core/blocks");
+      if (root() !== vault || state.buffers[path] !== buf || buf.content !== text) {
+        bump();
+        throw new Error(t("This task has changed. Check the refreshed results."));
+      }
       applyText(path, next);
       const { saveAll } = await import("../core/store");
       await saveAll();
-    } else await ipc.write(path, next);
+    } else {
+      if (await ipc.read(path) !== text || root() !== vault || state.buffers[path]) {
+        bump();
+        throw new Error(t("This task has changed. Check the refreshed results."));
+      }
+      await ipc.writeIfUnchanged(path, next, vault, text);
+    }
     app.events.emit("vault:changed", undefined);
   };
 
@@ -534,7 +553,13 @@ export default function BaseView(props: BaseViewProps) {
                   return (
                     <div class="base-line" dir="auto">
                       <Show when={task}>
-                        <input type="checkbox" checked={task![1] !== " "} onChange={() => void toggleTask(row.path, line)} />
+                      <input type="checkbox" checked={task![1] !== " "} onChange={(e) => {
+                        const box = e.currentTarget;
+                        void toggleTask(row.path, line, text, row.revision).catch((error) => {
+                          box.checked = task![1] !== " ";
+                          notify(String(error), "error");
+                        });
+                      }} />
                       </Show>
                       <span class="base-line-text" onClick={() => void openNote(row.path, { line })}>
                         {task ? text.replace(/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s*/, "") : text.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")}
@@ -616,26 +641,22 @@ export function mountBase(el: HTMLElement, p: BaseViewProps): () => void {
 
 /** `.base` file tab: the view, plus its YAML source. */
 export function BaseFile(props: { path: string }) {
-  const [src, setSrc] = createSignal<string | null>(null);
   const [showSrc, setShowSrc] = createSignal(false);
-  const [draft, setDraft] = createSignal("");
-  const load = async () => {
-    try {
-      const t = await ipc.read(props.path);
-      setSrc(t);
-      setDraft(t);
-    } catch (e) {
-      notify(String(e), "error");
-    }
+  const key = () => baseDraftKey(root() ?? "", props.path);
+  const record = () => baseDrafts[key()];
+  const src = () => record()?.saved ?? null;
+  const draft = () => record()?.text ?? "";
+  const load = () => {
+    const vault = root();
+    return vault ? readBaseDraft(vault, props.path) : Promise.resolve();
   };
-  createEffect(on(() => props.path, () => void load()));
+  createEffect(on(key, () => void load().catch((e) => notify(String(e), "error"))));
   // Changed on disk (another app, sync).
-  const off = app.events.on("vault:changed", () => void ipc.read(props.path).then((t) => t !== src() && (setSrc(t), setDraft(t))).catch(() => {}));
+  const off = app.events.on("vault:changed", () => void load().catch(() => {}));
   onCleanup(off);
   const save = async (next: string) => {
-    setSrc(next);
-    setDraft(next);
-    await ipc.write(props.path, next).catch((e) => notify(String(e), "error"));
+    const vault = root();
+    if (vault && !record()?.writing) await saveBaseDraft(vault, props.path, next).catch((e) => notify(String(e), "error"));
   };
   return (
     <div class="base-file">
@@ -646,7 +667,8 @@ export function BaseFile(props: { path: string }) {
       </div>
       <Show when={showSrc()}>
         <div class="base-source">
-          <textarea value={draft()} spellcheck={false} onInput={(e) => setDraft(e.currentTarget.value)}
+          <Show when={record()?.conflict}><p class="warn-box">{t("The file changed on disk. Apply to keep the draft, or Revert to load the disk version.")}</p></Show>
+          <textarea value={draft()} spellcheck={false} disabled={src() === null} onInput={(e) => editBaseDraft(key(), e.currentTarget.value)}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "s") {
                 e.preventDefault();
@@ -654,14 +676,14 @@ export function BaseFile(props: { path: string }) {
               }
             }} />
           <div class="row gap">
-            <button class="btn primary small" disabled={draft() === src()} onClick={() => void save(draft())}><Check size={13} /> {t("Apply (Ctrl+S)")}</button>
-            <button class="btn small" disabled={draft() === src()} onClick={() => setDraft(src() ?? "")}>{t("Revert")}</button>
+            <button class="btn primary small" disabled={src() === null || draft() === src() || record()?.writing} onClick={() => void save(draft())}><Check size={13} /> {t("Apply (Ctrl+S)")}</button>
+            <button class="btn small" disabled={src() === null || draft() === src() || record()?.writing} onClick={() => revertBaseDraft(key())}>{t("Revert")}</button>
             <span class="field-hint">{t("See Help → Databases for the syntax.")}</span>
           </div>
         </div>
       </Show>
       <Show when={src() !== null}>
-        <BaseView kind="base" src={src()!} thisPath={props.path} onSrc={(n) => void save(n)} />
+        <BaseView kind="base" src={src()!} thisPath={props.path} onSrc={draft() === src() && !record()?.writing ? (n) => void save(n) : undefined} />
       </Show>
     </div>
   );

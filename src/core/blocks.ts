@@ -3,8 +3,8 @@
 import type { EditorView } from "@codemirror/view";
 import { revealEditorPosition } from "../editor/navigation";
 import { ipc, stem } from "./ipc";
-import { textChange } from "./textChange";
-import { editorView, notesList, state, updateContent } from "./store";
+import { mapUnchangedRange, textChange } from "./textChange";
+import { editorView, notesList, root, state, updateContent } from "./store";
 
 /** A new block id: six lowercase letters and digits. */
 export function newBlockId(): string {
@@ -20,8 +20,9 @@ export function applyText(path: string, next: string, userEvent = "input.blockid
   const view = editorView();
   if (view && state.active === path) {
     const cur = view.state.doc.toString();
-    if (cur === next) return;
-    view.dispatch({ changes: textChange(cur, next), userEvent });
+    const normalized = next.replace(/\r\n?/g, "\n");
+    if (cur === normalized) return;
+    view.dispatch({ changes: textChange(cur, normalized), userEvent });
   } else if (state.buffers[path]) updateContent(path, next);
 }
 
@@ -31,8 +32,38 @@ export function applyText(path: string, next: string, userEvent = "input.blockid
  */
 export async function ensureBlockId(path: string, line: number, want?: string): Promise<string> {
   const buf = state.buffers[path];
-  const r = await ipc.blockId(path, line, buf?.content, want);
-  if (buf && r.text != null) applyText(path, r.text);
+  const vault = root();
+  if (!vault) throw new Error("Open a vault first.");
+  const before = buf?.content ?? await ipc.read(path);
+  if (root() !== vault || state.buffers[path] !== buf) throw new Error("The note changed. Try again.");
+  const r = await ipc.blockId(path, line, before, want);
+  const updated = r.text !== null && before.includes("\r\n") ? r.text.replace(/\r?\n/g, "\r\n") : r.text;
+  const changed = () => new Error("The note changed while creating the block link. Try again.");
+  if (root() !== vault || state.buffers[path] !== buf) {
+    throw changed();
+  }
+  if (!buf && updated != null) {
+    await ipc.writeIfUnchanged(path, updated, vault, before);
+  } else if (buf) {
+    const current = buf.content;
+    const lines = before.split("\n");
+    const start = lines.slice(0, r.start - 1).reduce((offset, text) => offset + text.length + 1, 0);
+    const end = start + lines.slice(r.start - 1, r.end).join("\n").length + (r.end < lines.length ? 1 : 0);
+    const change = updated === null ? null : textChange(before, updated);
+    const from = Math.min(start, change?.from ?? start);
+    const to = Math.max(end, change?.to ?? end);
+    const range = mapUnchangedRange(before, current, from, to);
+    if (!range) throw changed();
+    const shift = range.from - from;
+    const blockStart = start + shift;
+    if ((blockStart > 0 && current[blockStart - 1] !== "\n") ||
+        (end === before.length && !before.endsWith("\n") && end + shift !== current.length)) throw changed();
+    if (change) {
+      const next = current.slice(0, change.from + shift) + change.insert + current.slice(change.to + shift);
+      if (state.active === path && editorView()?.state.readOnly) updateContent(path, next);
+      else applyText(path, next);
+    }
+  }
   return r.id;
 }
 

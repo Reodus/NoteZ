@@ -10,8 +10,8 @@ import { fileRev, root } from "../core/store";
 import PdfView from "./PdfView";
 
 import { t } from "../core/i18n";
-/** `![[name]]` (Obsidian style); the full path when the name isn't unique is left to the user. */
-export const embedLink = (path: string) => `![[${basename(path)}]]`;
+import { linkTo } from "./fileMenu";
+export const embedLink = linkTo;
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -21,7 +21,7 @@ function formatBytes(n: number): string {
 
 export default function FileView(props: { path: string }) {
   const abs = () => `${root()}/${props.path}`;
-  const url = createMemo(() => `${fileSrc(abs())}?v=${fileRev()}`);
+  const url = createMemo(() => `${fileSrc(abs())}?v=${fileRev(props.path)}`);
   const kind = () => fileKind(props.path);
 
   // Image state: "fit" scales down to the pane; a number is a zoom factor.
@@ -32,12 +32,15 @@ export default function FileView(props: { path: string }) {
 
   createEffect(on(() => props.path, () => (setZoom("fit"), setNatural(null), setMissing(false))));
   createEffect(on(url, (u) => {
+    const request = new AbortController();
+    onCleanup(() => request.abort());
+    setMissing(false);
     setBytes(null);
-    fetch(u)
+    fetch(u, { signal: request.signal })
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error("missing"))))
-      .then((b) => setBytes(b.size))
+      .then((b) => { if (!request.signal.aborted) setBytes(b.size); })
       // Images report a missing file through <img onError>; PDFs only here.
-      .catch((e) => kind() === "pdf" && e?.message === "missing" && setMissing(true));
+      .catch((e) => !request.signal.aborted && kind() === "pdf" && e?.message === "missing" && setMissing(true));
   }));
 
   const [box, setBox] = createSignal({ w: 0, h: 0 });

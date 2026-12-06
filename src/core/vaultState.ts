@@ -65,8 +65,11 @@ export const isDirty = (path: string) => {
   return !!b && b.content !== b.saved;
 };
 
-/** Bumped when files change on disk, so image/PDF tabs reload. */
-export const [fileRev, setFileRev] = createSignal(0);
+const [fileRevisions, setFileRevisions] = createStore<Record<string, number>>({});
+export const fileRev = (path: string) => fileRevisions[JSON.stringify([root(), path])] ?? 0;
+export function bumpFileRev(path: string) {
+  setFileRevisions(JSON.stringify([root(), path]), (prev = 0) => prev + 1);
+}
 
 // Invalidate deferred navigation when a note or vault closes.
 let noteOpenSequence = 0;

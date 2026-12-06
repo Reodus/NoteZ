@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "notez-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1646,6 +1646,7 @@ dependencies = [
  "imagesize",
  "pulldown-cmark",
  "regex",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml_ng",

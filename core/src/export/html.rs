@@ -171,8 +171,8 @@ figcaption {{ margin-top: .4em; {caption} }}
 img.math {{ display: inline; }}
 mark {{ background: #fff3a3; color: inherit; padding: 0 .1em; }}
 hr {{ border: none; border-top: 1px solid #c8ccd4; margin: 1.5em 0; }}
-ul.tasks {{ list-style: none; padding-inline-start: 1.2em; }}
-ul.tasks input {{ margin-inline-end: .45em; }}
+ul > li.task {{ list-style: none; }}
+li.task > input {{ margin-inline-end: .45em; }}
 .embed {{ border-inline-start: 2px solid #ccd0d8; padding-inline-start: 10px; margin: 1em 0; }}
 .error {{ background: #fdecec; border: 1px solid #d13c3c; color: #a02020; padding: 8px 10px; border-radius: 4px; font-size: .9em; }}
 nav.toc {{ margin: 1em 0 2em; }} nav.toc ul {{ list-style: none; padding-inline-start: 1.2em; margin: .2em 0; }}
@@ -312,13 +312,12 @@ impl<'a> W<'a> {
                 self.out.push_str(&format!("<p dir=\"{}\">{body}</p>\n", dir_attr(*dir)));
             }
             Block::List { ordered, start, items } => {
-                let tasks = items.iter().any(|i| i.task.is_some());
                 let tag = if *ordered { "ol" } else { "ul" };
                 let start = if *ordered && *start != 1 { format!(" start=\"{start}\"") } else { String::new() };
-                let class = if tasks { " class=\"tasks\"" } else { "" };
-                self.out.push_str(&format!("<{tag}{start}{class}>\n"));
+                self.out.push_str(&format!("<{tag}{start}>\n"));
                 for it in items {
-                    self.out.push_str(&format!("<li dir=\"{}\">", dir_attr(it.dir)));
+                    let class = if it.task.is_some() { " class=\"task\"" } else { "" };
+                    self.out.push_str(&format!("<li dir=\"{}\"{class}>", dir_attr(it.dir)));
                     if let Some(done) = it.task {
                         self.out.push_str(&format!("<input type=\"checkbox\" disabled{}>", if done { " checked" } else { "" }));
                     }

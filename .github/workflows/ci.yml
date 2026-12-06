@@ -92,7 +92,9 @@ jobs:
       - name: Live reading regression on Windows
         env:
           NOTEZ_TEST_STARTUP_DELAY: 1500
-        run: npm run test:reading
+        run: |
+          npm run test:ui -- --audit
+          npm run test:reading
 
       - name: Upload Electron failure artifacts
         if: failure()
@@ -115,3 +117,16 @@ jobs:
 
       - name: Test core
         run: cargo test --release --lib --manifest-path core/Cargo.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install UI and Electron
+        run: npm ci
+
+      - name: Desktop path and Markdown regression on macOS
+        run: |
+          npm run fonts && npm run core
+          npm run test:ui -- --audit

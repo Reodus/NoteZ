@@ -4,6 +4,7 @@ import { EditorView, hoverTooltip, showTooltip, type Tooltip } from "@codemirror
 import { previewHtml } from "../core/blocks";
 import { t } from "../core/i18n";
 import { hydrateImages } from "./livepreview";
+import { markdownRanges } from "./markdownComments";
 
 /** `[^1]: word` is a footnote definition, but CommonMark also reads it as a
  * link reference (label `[^1]`, URL `word`), so a one-word footnote got the
@@ -45,19 +46,16 @@ interface Mark {
 /** Every `[^label]` marker outside code, in document order. */
 function scanMarks(doc: Text): Mark[] {
   const out: Mark[] = [];
-  let fence = false;
+  const { code, comments } = markdownRanges(doc);
+  const excluded = [...code, ...comments].sort((a, b) => a.from - b.from);
+  let index = 0;
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n);
-    if (/^\s*(```|~~~)/.test(line.text)) {
-      fence = !fence;
-      continue;
-    }
-    if (fence) continue;
-    // Blank out inline code so markers inside `…` are skipped.
-    const text = line.text.replace(/`[^`]*`/g, (s) => " ".repeat(s.length));
-    for (const m of text.matchAll(MARK)) {
+    for (const m of line.text.matchAll(MARK)) {
       const def = m[2] === ":" && m.index === 0;
       const from = line.from + m.index!;
+      while (excluded[index] && excluded[index].to <= from) index++;
+      if (excluded[index] && excluded[index].from <= from) continue;
       out.push({ label: m[1], from, to: from + 3 + m[1].length, def });
     }
   }

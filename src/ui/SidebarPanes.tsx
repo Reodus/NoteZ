@@ -5,7 +5,7 @@ import {
   Folder, Trash2, Pencil, Heading, HelpCircle, X, Check,
 } from "lucide-solid";
 import { dirname, ipc, SearchHit, stem, FileChanges } from "../core/ipc";
-import { notify } from "../core/app";
+import { app, notify } from "../core/app";
 import { prefs, openNote, sidebarTab, setSidebarTab, sidebarPaneRequest, saveAll, state, setDialog, reloadFromDisk, root, pauseNoteSaves, vaultChanging } from "../core/store";
 import { tagTree, TagNode } from "../core/meta";
 import {
@@ -83,19 +83,26 @@ export function SearchPane() {
   let timer: number | undefined;
   let input!: HTMLInputElement;
 
-  createEffect(on(query, (q) => {
+  let searchRequest = 0;
+  const [searchRevision, setSearchRevision] = createSignal(0);
+  onCleanup(app.events.on("vault:changed", () => setSearchRevision((n) => n + 1)));
+  onCleanup(() => { searchRequest++; clearTimeout(timer); });
+  createEffect(on([query, root, searchRevision, () => [...prefs.excludedFolders]], ([q, vault, _, exclude]) => {
     clearTimeout(timer);
+    const request = ++searchRequest;
+    const current = () => request === searchRequest && root() === vault;
+    setError("");
+    setHits([]);
+    setBusy(!!vault && !!q.trim());
+    if (!vault || !q.trim()) return;
     timer = window.setTimeout(async () => {
-      setError("");
-      if (!q.trim()) return setHits([]);
-      setBusy(true);
       try {
-        setHits(await ipc.search(q, [...prefs.excludedFolders]));
+        const found = await ipc.search(q, exclude);
+        if (current()) setHits(found);
       } catch (e) {
-        setHits([]);
-        setError(String(e));
+        if (current()) setError(String(e));
       } finally {
-        setBusy(false);
+        if (current()) setBusy(false);
       }
     }, 180);
   }));
