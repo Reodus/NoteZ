@@ -95,7 +95,7 @@ export function linkTo(path: string): string {
   const name = note ? stem(path) : basename(path);
   const clash = (note ? notesList() : allFiles()).filter((p) =>
     (note ? stem(p) : basename(p)).toLowerCase() === name.toLowerCase()).length > 1;
-  const target = clash ? path.replace(/\.md$/, "") : name;
+  const target = clash ? (note ? path.replace(/\.md$/, "") : `/${path}`) : name;
   return `${note ? "" : "!"}[[${target}]]`;
 }
 

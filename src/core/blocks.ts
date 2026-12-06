@@ -44,18 +44,25 @@ export async function ensureBlockId(path: string, line: number, want?: string): 
   }
   if (!buf && updated != null) {
     await ipc.writeIfUnchanged(path, updated, vault, before);
-  } else if (buf && updated != null) {
-    const change = textChange(before, updated);
+  } else if (buf) {
     const current = buf.content;
-    const sourceLine = before.split("\n").slice(0, line - 1).reduce((offset, text) => offset + text.length + 1, 0);
-    const lineEnd = before.indexOf("\n", sourceLine);
-    const check = mapUnchangedRange(before, current, Math.min(sourceLine, change.from),
-      Math.max(change.to, lineEnd < 0 ? before.length : lineEnd));
-    const mapped = mapUnchangedRange(before, current, change.from, change.to);
-    if (!check || !mapped) throw changed();
-    applyText(path, current.slice(0, mapped.from) + change.insert + current.slice(mapped.to));
-  } else if (buf?.content !== undefined && buf.content !== before) {
-    throw changed();
+    const lines = before.split("\n");
+    const start = lines.slice(0, r.start - 1).reduce((offset, text) => offset + text.length + 1, 0);
+    const end = start + lines.slice(r.start - 1, r.end).join("\n").length + (r.end < lines.length ? 1 : 0);
+    const change = updated === null ? null : textChange(before, updated);
+    const from = Math.min(start, change?.from ?? start);
+    const to = Math.max(end, change?.to ?? end);
+    const range = mapUnchangedRange(before, current, from, to);
+    if (!range) throw changed();
+    const shift = range.from - from;
+    const blockStart = start + shift;
+    if ((blockStart > 0 && current[blockStart - 1] !== "\n") ||
+        (end === before.length && !before.endsWith("\n") && end + shift !== current.length)) throw changed();
+    if (change) {
+      const next = current.slice(0, change.from + shift) + change.insert + current.slice(change.to + shift);
+      if (state.active === path && editorView()?.state.readOnly) updateContent(path, next);
+      else applyText(path, next);
+    }
   }
   return r.id;
 }

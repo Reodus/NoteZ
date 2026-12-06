@@ -103,7 +103,6 @@ async function copyLink(view: EditorView, b: Block, embed: boolean) {
   let sub: string;
   if (b.kind === "heading") sub = view.state.doc.lineAt(b.from).text.replace(/^#+\s+/, "").replace(/\s+\^[\w-]+\s*$/, "").replace(/[#|\[\]^]/g, " ").trim();
   else {
-    // Save first so the core sees the current text and line numbers.
     const line = view.state.doc.lineAt(b.kind === "item" ? b.from : b.to).number;
     sub = "^" + (await ensureBlockId(path, line));
   }
@@ -138,8 +137,8 @@ function blockMenu(view: EditorView, b: Block, x: number, y: number) {
     folded = true;
   });
   const items: (MenuItem | "-")[] = [
-    { label: t("Copy link to block"), run: () => void copyLink(view, b, false) },
-    { label: t("Copy embed of block"), run: () => void copyLink(view, b, true) },
+    { label: t("Copy link to block"), run: () => void copyLink(view, b, false).catch((e) => notify(String(e), "error")) },
+    { label: t("Copy embed of block"), run: () => void copyLink(view, b, true).catch((e) => notify(String(e), "error")) },
     "-",
     {
       label: t("Turn into"),

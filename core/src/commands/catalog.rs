@@ -56,6 +56,9 @@ pub(super) struct BlockIdResult {
     /// (an open note: the UI applies it to its buffer).
     text: Option<String>,
     changed: bool,
+    /// Inclusive 1-based lines of the block, before inserting the ID.
+    start: usize,
+    end: usize,
 }
 
 /// The `^id` of the block at `line` (1-based) of `path`, added when missing.
@@ -69,7 +72,7 @@ pub(super) fn block_id(state: &AppState, path: String, line: usize, text: Option
             None => i.text(&path).map(String::from).ok_or_else(|| format!("{path}: not in the vault"))?,
         };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        let (id, new) = blockidx::ensure_id(&text, line.saturating_sub(1), seed ^ typst::utils::hash128(&path) as u64, want.as_deref())
+        let (id, new, range) = blockidx::ensure_id(&text, line.saturating_sub(1), seed ^ typst::utils::hash128(&path) as u64, want.as_deref())
             .ok_or_else(|| "no block on that line".to_string())?;
         let changed = new.is_some();
         if let (Some(new), false) = (&new, given) {
@@ -77,7 +80,7 @@ pub(super) fn block_id(state: &AppState, path: String, line: usize, text: Option
             std::fs::write(vault::resolve(root, &path)?, new).map_err(|e| e.to_string())?;
             i.put(&path, new);
         }
-        Ok(BlockIdResult { id, text: if given { new } else { None }, changed })
+        Ok(BlockIdResult { id, text: if given { new } else { None }, changed, start: range.start() + 1, end: range.end() + 1 })
     })?
 }
 

@@ -333,7 +333,7 @@ export const ipc = {
   /** The `^id` of the block at `line` (1-based), added when missing: written to
    * the note, or (when `text` is given) returned as the note's new text. */
   blockId: (path: string, line: number, text?: string, id?: string) =>
-    invoke<{ id: string; text: string | null; changed: boolean }>("block_id", { path, line, text: text ?? null, id: id ?? null }),
+    invoke<{ id: string; text: string | null; changed: boolean; start: number; end: number }>("block_id", { path, line, text: text ?? null, id: id ?? null }),
   /** Resolve a link written in note `from` (`Note#^id`, `Note#Heading`, `#^id`). */
   noteSection: (from: string, link: string) => invoke<Section | null>("note_section", { from, link }),
   replacePreview: (opts: ReplaceOpts, exclude: string[] = []) => invoke<FileChanges[]>("replace_preview", { opts, exclude }),

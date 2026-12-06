@@ -7,8 +7,9 @@ import { syntaxTree } from "@codemirror/language";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { ipc, stem, BlockHit } from "../core/ipc";
 import { app, notify } from "../core/app";
-import { prefs, saveAll, state } from "../core/store";
+import { prefs, root, saveAll, state } from "../core/store";
 import { ensureBlockId, linkName, newBlockId, previewHtml } from "../core/blocks";
+import { mapUnchangedRange } from "../core/textChange";
 import { hydrateImages } from "./livepreview";
 import { footnotePeek } from "./footnotes";
 
@@ -112,20 +113,22 @@ export async function blockRefCompletion(ctx: CompletionContext): Promise<Comple
       const after = view.state.sliceDoc(b, b + 2) === "))" ? 2 : 0;
       const text = `[[${name}#^${id}]]`;
       view.dispatch({ changes: { from: a, to: b + after, insert: text }, selection: { anchor: a + text.length }, userEvent: "input.complete" });
-      if (!h.id)
+      if (!h.id) {
+        const vault = root(), buffer = from && state.buffers[from];
+        const before = view.state.doc.toString();
+        const pendingLink = () => from && root() === vault && state.active === from &&
+          state.buffers[from] === buffer && view.dom.isConnected &&
+          mapUnchangedRange(before, view.state.doc.toString(), a, a + text.length);
         void ensureBlockId(h.path, h.line, id).then((real) => {
-          // The block got an id meanwhile: point the link at that one.
           if (real === id) return;
-          const v = view.state.doc.toString();
-          const at = v.indexOf(`#^${id}]]`);
-          if (at >= 0) view.dispatch({ changes: { from: at + 2, to: at + 2 + id.length, insert: real } });
+          const range = pendingLink();
+          if (range) view.dispatch({ changes: { ...range, insert: `[[${name}#^${real}]]` } });
         }).catch((e) => {
-          if (state.active === from && view.dom.isConnected) {
-            const at = view.state.doc.toString().indexOf(text);
-            if (at >= 0) view.dispatch({ changes: { from: at, to: at + text.length, insert: m.text } });
-          }
+          const range = pendingLink();
+          if (range) view.dispatch({ changes: { ...range, insert: m.text } });
           notify(String(e), "error");
         });
+      }
     },
   }));
   return {
