@@ -6,8 +6,11 @@ import { commentField } from '../src/editor/commentRanges.ts';
 import { moveInTree, removeFromTree } from '../src/core/bookmarkTree.ts';
 import { createWriteQueue } from '../src/core/writeQueue.ts';
 import { startResize } from '../src/ui/resize.ts';
+
 import { mapUnchangedRange } from '../src/core/textChange.ts';
 import { fmtKey, parseKey } from '../src/core/keys.ts';
+import { revealEditorPosition } from '../src/editor/navigation.ts';
+
 
 const c = { id:'c', from:{line:1,ch:0}, to:{line:1,ch:3}, quote:'AAA', body:'Review', created:'',updated:'',resolved:false,replies:[] };
 const field=commentField(()=>[c]);
@@ -54,4 +57,20 @@ for(const dir of ['ltr','rtl']){
  handlers.get('lostpointercapture')!({pointerId:1,buttons:1});
  handlers.get('pointermove')!({clientX:130,pointerId:1});handlers.get('pointerup')!({clientX:130,pointerId:1});assert.equal(width,dir==='ltr'?330:270);assert.equal(captured,false);assert.equal(handlers.size,0);assert.equal(raf,null);
 }
-console.log('Stability: block moves + comment undo/redo, nested bookmarks, write ordering/retry and fast resize passed');
+let frames:Function[]=[],measurements=0,rendered=false;
+Object.assign(globalThis,{requestAnimationFrame:(f:Function)=>(frames.push(f),frames.length),cancelAnimationFrame:()=>{}});
+const target=42,scroll={scrollTop:0,addEventListener(){},getBoundingClientRect:()=>({top:0,bottom:800})};
+const navigationView:any={
+ state:{doc:{},selection:{main:{head:target}}},
+ dom:{isConnected:true,addEventListener(){}},
+ scrollDOM:scroll,documentTop:0,viewport:{from:0,to:10},
+ dispatch(){},focus(){},
+ coordsAtPos:()=>rendered?{top:400,bottom:420}:null,
+ lineBlockAt:()=>({top:1000,bottom:1200}),
+ requestMeasure(){if(++measurements===20){rendered=true;this.viewport={from:target,to:target};}},
+};
+revealEditorPosition(navigationView,target,'nearest');
+while(frames.length)frames.shift()!();
+assert.equal(rendered,true,'line navigation must keep correcting while delayed measurements materialize the target');
+assert.equal(measurements,20);
+console.log('Stability: navigation correction, block moves + comment undo/redo, nested bookmarks, write ordering/retry and fast resize passed');
