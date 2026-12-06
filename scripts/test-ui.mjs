@@ -15,6 +15,7 @@ import { checkTableColumns } from './column-cases.mjs';
 import { checkFootnoteComposer } from './footnote-cases.mjs';
 import { checkDragMotion } from './drag-motion-cases.mjs';
 import { checkWorkspace } from './workspace-cases.mjs';
+import { checkAudit } from './audit-cases.mjs';
 const readingOnly=process.argv.includes('--reading');
 
 async function checkContentStability({evaluate, until, vault, scratch}) {
@@ -189,7 +190,8 @@ const server=await createServer({plugins:[{name:'test-startup-delay',configureSe
   if(req.url==='/'&&process.env.NOTEZ_TEST_STARTUP_DELAY)setTimeout(next,Number(process.env.NOTEZ_TEST_STARTUP_DELAY));else next();
  });
 }}],server:{host:'127.0.0.1',port:0,strictPort:false},logLevel:'error'});await server.listen();
-const child=spawn(electron,['.', '--remote-debugging-port=0',`--user-data-dir=${path.join(scratch,'user-data')}`,'--disable-gpu',...(process.platform==='linux'?['--ozone-platform=x11']:[]),'--disable-background-timer-throttling','--disable-renderer-backgrounding',...(process.env.CI || process.getuid?.()===0?['--no-sandbox']:[]),vault,'Audit.md'],{env:{...process.env,XDG_CONFIG_HOME:path.join(scratch,'config'),NOTEZ_DEV_URL:server.resolvedUrls.local[0]},stdio:['ignore','pipe','pipe']});
+const linuxDisplay = process.env.NOTEZ_TEST_HEADLESS === '1' ? ['--headless', '--ozone-platform=headless'] : ['--ozone-platform=x11'];
+const child=spawn(electron,['.', '--remote-debugging-port=0',`--user-data-dir=${path.join(scratch,'user-data')}`,'--disable-gpu',...(process.platform==='linux'?linuxDisplay:[]),'--disable-background-timer-throttling','--disable-renderer-backgrounding',...(process.env.CI || process.getuid?.()===0?['--no-sandbox']:[]),vault,'Audit.md'],{env:{...process.env,XDG_CONFIG_HOME:path.join(scratch,'config'),NOTEZ_DEV_URL:server.resolvedUrls.local[0]},stdio:['ignore','pipe','pipe']});
 let stderr='',exited=false;const exit=new Promise(resolve=>child.once('exit',code=>{exited=true;resolve(code);}));child.stderr.on('data',b=>stderr+=b);child.stdout.on('data',()=>{});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=20000){const end=Date.now()+timeout;while(Date.now()<end){if(await fn())return;await sleep(80);}throw Error('Timed out: '+label+'\n'+stderr.slice(-2000));}
@@ -234,6 +236,11 @@ try {
   await checkReading({evaluate,rpc,sleep,until,scratch,vault,original:readingText});
   assert.deepEqual(await evaluate('window.testErrors'),[]);assert.equal(exceptions.length,0,JSON.stringify(exceptions));assert.deepEqual(layoutWarnings,[],'editor geometry must stabilize');
   console.log('Reading artifacts: '+scratch);
+ } else if (process.argv.includes('--audit')) {
+  await checkAudit({evaluate,until,vault,scratch});
+  assert.deepEqual(await evaluate('window.testErrors'), []);
+  assert.deepEqual(exceptions, []);
+  console.log('Interface and Markdown audit regression cases passed.');
  } else if (process.argv.includes('--editor-modes')) {
   await checkEditorModes({evaluate,rpc,until,vault,scratch});
   assert.deepEqual(exceptions, []);
@@ -241,6 +248,7 @@ try {
  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop workspace width');
  await checkContentStability({evaluate,until,vault,scratch});
+ await checkAudit({evaluate,until,vault,scratch});
  await checkWorkspace({evaluate,rpc,until,vault,scratch,reload:async()=>{
   await rpc('Page.reload');await waitForEditor();await initializeTests();
  }});

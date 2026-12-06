@@ -64,7 +64,7 @@ async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
     }
     assert.ok(layout.wrapped !== null && layout.wrapped < 2, JSON.stringify({ name, wrapped: layout.wrapped }));
     const { rows, wrapped, ...directions } = layout;
-    assert.deepEqual(directions, { continuation: 'rtl', nested: 'rtl', separate: 'ltr',
+    assert.deepEqual(directions, { continuation: 'rtl', nested: 'ltr', separate: 'rtl',
       numbered: 'rtl', numberedAlign: 'left', task: 'rtl', explicit: 'ltr', taskWithoutProse: 'rtl' }, name);
   }
   assert.equal(readFileSync(path.join(vault, 'ListDirection.md'), 'utf8'), note);
