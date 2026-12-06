@@ -19,7 +19,7 @@ export function allFiles(): string[] {
 }
 
 /** A PDF link to follow: the PDF view scrolls to the page / annotation. `n` makes repeats distinct. */
-export const [pdfJump, setPdfJump] = createSignal<{ path: string; page?: number; annotation?: string; n: number } | null>(null);
+export const [pdfJump, setPdfJump] = createSignal<{ vault: string; path: string; page?: number; annotation?: string } | null>(null);
 
 export interface Buffer {
   content: string;
@@ -74,6 +74,7 @@ export function bumpFileRev(path: string) {
 // Invalidate deferred navigation when a note or vault closes.
 let noteOpenSequence = 0;
 export const nextNoteOpen = () => ++noteOpenSequence;
+export const noteOpenRevision = () => noteOpenSequence;
 export const isCurrentNoteOpen = (request: number) => request === noteOpenSequence;
 
 export function removeTab(path: string) {

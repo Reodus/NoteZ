@@ -80,7 +80,8 @@ function loadPdfjs() {
 // ------------------------------------------------------------------ view
 
 export default function PdfView(props: { path: string; url: string }) {
-  const pageKey = `nz-pdf-page:${JSON.stringify([root(), props.path])}`;
+  const vault = root();
+  const pageKey = `nz-pdf-page:${JSON.stringify([vault, props.path])}`;
   let surface!: HTMLDivElement;
   let container!: HTMLDivElement;
   let viewerEl!: HTMLDivElement;
@@ -394,11 +395,13 @@ export default function PdfView(props: { path: string; url: string }) {
   };
   const applyJump = () => {
     const j = pdfJump();
-    if (!j || j.path !== props.path || !viewer || !pages()) return;
+    if (!j || j.vault !== vault || root() !== vault || j.path !== props.path || !viewer || !pages()) return false;
     const a = j.annotation ? anns().find((x) => x.id === j.annotation) : undefined;
     if (a) reveal(a);
     else if (j.page) goTo(j.page);
+    else return false;
     if (pdfJump() === j) setPdfJump(null);
+    return true;
   };
   createEffect(on(pdfJump, applyJump, { defer: true }));
 
@@ -441,9 +444,7 @@ export default function PdfView(props: { path: string; url: string }) {
         try { last = Number(localStorage.getItem(pageKey) || 0); } catch { /* storage unavailable */ }
         viewer.currentScaleValue = "page-width";
         setPages(doc.numPages);
-        const j = pdfJump();
-        if (j && j.path === props.path) applyJump();
-        else if (last > 1) goTo(last);
+        if (!applyJump() && last > 1) goTo(last);
       });
       eventBus.on("pagerendered", (e: any) => drawLayer(e.pageNumber));
       eventBus.on("pagechanging", (e: any) => {

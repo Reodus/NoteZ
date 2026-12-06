@@ -279,8 +279,8 @@ const writes = createWriteQueue((key, content) => {
 export const flushWrites = writes.flush;
 
 export const ipc = {
-  openVault: async (path: string) => {
-    const entries = await invoke<Entry[]>("open_vault", { path });
+  openVault: async (path: string, welcome?: string) => {
+    const entries = await invoke<Entry[]>("open_vault", { path, welcome });
     writeVault = path;
     return entries;
   },

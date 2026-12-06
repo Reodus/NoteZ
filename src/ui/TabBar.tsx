@@ -128,7 +128,7 @@ export default function TabBar() {
                   { label: t("Close tabs to the right"), run: () => {
                     const index = state.tabs.indexOf(path);
                     if (index < 0) return;
-                    const right = uiRtl ? state.tabs.slice(0, index) : state.tabs.slice(index + 1);
+                    const right = getComputedStyle(strip).direction === "rtl" ? state.tabs.slice(0, index) : state.tabs.slice(index + 1);
                     void (async () => { for (const p of right) if (!await closeTab(p)) break; })().catch(() => {});
                   } },
                   { label: t("Close all"), run: () => [...state.tabs].forEach(p => void closeTab(p).catch(() => {})) },

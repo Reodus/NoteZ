@@ -37,10 +37,14 @@ export default function FileView(props: { path: string }) {
     setMissing(false);
     setBytes(null);
     fetch(u, { signal: request.signal })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error("missing"))))
-      .then((b) => { if (!request.signal.aborted) setBytes(b.size); })
-      // Images report a missing file through <img onError>; PDFs only here.
-      .catch((e) => !request.signal.aborted && kind() === "pdf" && e?.message === "missing" && setMissing(true));
+      .then(async (response) => {
+        if (request.signal.aborted) return;
+        if (response.status === 404) setMissing(true);
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!request.signal.aborted) setBytes(blob.size);
+      })
+      .catch(() => { if (!request.signal.aborted && kind() === "pdf") setMissing(true); });
   }));
 
   const [box, setBox] = createSignal({ w: 0, h: 0 });
@@ -102,15 +106,17 @@ export default function FileView(props: { path: string }) {
               zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1);
             }}
           >
-            <img
-              src={url()}
-              alt={basename(props.path)}
-              draggable={false}
-              style={natural() ? { width: `${natural()!.w * scale()}px`, height: `${natural()!.h * scale()}px` } : {}}
-              onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 })}
-              onError={() => setMissing(true)}
-              onDblClick={() => setZoom(zoom() === "fit" ? 1 : "fit")}
-            />
+            <Show when={url()} keyed>{(source) => (
+              <img
+                src={source}
+                alt={basename(props.path)}
+                draggable={false}
+                style={natural() ? { width: `${natural()!.w * scale()}px`, height: `${natural()!.h * scale()}px` } : {}}
+                onLoad={(e) => { if (url() === source) setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 }); }}
+                onError={() => { if (url() === source) setMissing(true); }}
+                onDblClick={() => setZoom(zoom() === "fit" ? 1 : "fit")}
+              />
+            )}</Show>
           </div>
         </Show>
       </Show>

@@ -53,7 +53,7 @@ export function slug(text: string): string {
 export default function HelpView(props: { doc?: string; anchor?: string; onClose: () => void }) {
   const first = props.doc && DOCS[props.doc] ? props.doc : DOCS.GUIDE ? "GUIDE" : helpPages()[0]?.[0];
   const [page, setPage] = createSignal(first ?? "");
-  const [anchor, setAnchor] = createSignal(props.anchor ?? "");
+  const [anchor, setAnchor] = createSignal(props.anchor ?? "", { equals: false });
   const [q, setQ] = createSignal("");
   const [html] = createResource(page, (p) => ipc.markdownHtml(DOCS[p] ?? "").catch((e) => `<p>${String(e)}</p>`));
   let body!: HTMLDivElement;
@@ -87,9 +87,7 @@ export default function HelpView(props: { doc?: string; anchor?: string; onClose
     const [file, hash = ""] = href.split("#");
     const id = file.replace(/^(\.\/|docs\/)/, "").replace(/\.md$/, "");
     if (!file) {
-      setAnchor("");
       setAnchor(decodeURIComponent(hash));
-      body.querySelector(`[id="${CSS.escape(decodeURIComponent(hash))}"]`)?.scrollIntoView({ block: "start" });
     } else if (DOCS[id]) {
       setAnchor(decodeURIComponent(hash));
       setPage(id);

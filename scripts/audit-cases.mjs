@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
@@ -63,6 +63,21 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
       return s.editorView().state.doc.toString()===before;
     } finally { Object.defineProperty(navigator.clipboard,'readText',{configurable:true,value:read}); }
   `), true, 'A4 delayed clipboard cannot write into another tab');
+
+  assert.equal(await ui(`
+    const {clipboard}=await import('/src/editor/contextmenu.ts');
+    const write=navigator.clipboard.writeText, view=s.editorView(), path=s.state.active;
+    const before=view.state.doc.toString();
+    view.dispatch({selection:{anchor:0,head:5}});
+    let release;
+    Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:()=>new Promise(resolve=>release=resolve)});
+    try {
+      const cut=clipboard(view,'cut');
+      await s.openNote('Audit.md'); await s.openNote(path);
+      release(); await cut;
+      return s.editorView().state.doc.toString()===before;
+    } finally { Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:write}); }
+  `), true, 'A4 returning to the original tab cannot revive a delayed cut');
 
   writeFileSync(path.join(vault, 'Audit-table-import.md'), 'Before\r\n\r\n| Audit | Other |\r\n| --- | --- |\r\n| original | neighbor |\r\n');
   await ui(`await s.openNote('Audit-table-import.md');`);
@@ -205,6 +220,187 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
     const resolved=await Promise.all(links.map(link=>resolveImage(link.slice(3,-2),'moves/peer.md')));
     return [...links,resolved[0]!==resolved[1] && resolved.every(Boolean)];
   `), ['![[/pixel.png]]','![[/moves/pixel.png]]',true], 'A23 duplicate attachment links resolve distinct root-relative paths');
+
+  const image = path.join(vault, 'Audit-file-recovery.png');
+  copyFileSync(path.join(vault, 'pixel.png'), image);
+  await ui(`await s.refreshTree(); await s.openNote('Audit-file-recovery.png');`);
+  const imageReady = () => evaluate(`document.querySelector('.fv-stage img')?.naturalWidth===1`);
+  await until(imageReady, 'A19 attachment loads initially');
+  unlinkSync(image);
+  await until(() => evaluate(`!!document.querySelector('.file-view .pane-empty')`), 'A19 deleted attachment becomes missing');
+  copyFileSync(path.join(vault, 'pixel.png'), image);
+  await until(imageReady, 'A19 recreated attachment recovers without closing its tab');
+
+  const pdf = 'Audit-jump.pdf';
+  await ui(`
+    await ipc.exportPdf('Audit.md',${JSON.stringify('# First page\n\n<!-- pagebreak -->\n\n# Second page\n')},[],${JSON.stringify(path.join(vault,pdf))});
+    await ipc.write('.notez/annotations/Audit-jump.pdf.json',JSON.stringify({version:1,pdf:'Audit-jump.pdf',annotations:[
+      {id:'audit-ann',page:2,kind:'note',color:'yellow',rects:[[.1,.2,.2,.3]],created:0,modified:0,comment:'Audit annotation'}
+    ]}));
+    await s.refreshTree();
+    const {openLinkTarget}=await import('/src/editor/Editor.tsx');
+    openLinkTarget('Audit-jump.pdf#page=2&annotation=audit-ann');
+  `);
+  await until(() => evaluate(`document.querySelector('.nz-pdf-page input')?.value==='2' && !window.test.s.pdfJump() && !!document.querySelector('.nz-ann.selected')`), 'A21 PDF opens at its annotation and consumes the jump');
+  const revision = await ui(`window.test.auditPdfViewer=document.querySelector('.pdfViewer');return s.fileRev('Audit-file-recovery.png');`);
+  unlinkSync(image);
+  await until(() => ui(`return s.fileRev('Audit-file-recovery.png')>${revision};`), 'A20 background attachment revision changes');
+  assert.equal(await evaluate(`document.querySelector('.pdfViewer')===window.test.auditPdfViewer && document.querySelector('.nz-pdf-page input')?.value==='2'`), true, 'A20 background attachment does not restart the foreground PDF');
+  copyFileSync(path.join(vault, 'pixel.png'), image);
+  const deleteKey = async () => {
+    await rpc('Input.dispatchKeyEvent', {type:'keyDown', key:'Delete', code:'Delete', windowsVirtualKeyCode:46});
+    await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'Delete', code:'Delete', windowsVirtualKeyCode:46});
+  };
+  await evaluate(`document.querySelector('.tab[title="Audit-jump.pdf"]').focus()`);
+  await deleteKey();
+  assert.equal(await evaluate(`!!document.querySelector('.nz-ann.selected')`), true, 'A13 Delete outside the PDF preserves its selected annotation');
+  await evaluate(`document.querySelector('.nz-pdf-scroll').focus()`);
+  await deleteKey();
+  await until(() => evaluate(`!document.querySelector('.nz-ann')`), 'A13 Delete inside the PDF removes the selected annotation');
+
+  writeFileSync(path.join(vault, 'Audit-click.md'), '[Link label](Other.md)\n');
+  await ui(`await s.openNote('Audit-click.md'); s.setPrefs('editorMode','source');`);
+  const point = await ui(`
+    const v=s.editorView(), start=v.coordsAtPos(3,1), end=v.coordsAtPos(4,-1);
+    return {x:(start.left+end.left)/2,y:(start.top+start.bottom)/2};
+  `);
+  const modifiers = process.platform === 'darwin' ? 4 : 2;
+  await rpc('Input.dispatchMouseEvent',{ type:'mousePressed', ...point, button:'left', buttons:1, modifiers, clickCount:1 });
+  await rpc('Input.dispatchMouseEvent',{ type:'mouseReleased', ...point, button:'left', modifiers, clickCount:1 });
+  await until(() => ui(`return s.state.active==='Other.md';`), 'A22 Source Ctrl/Cmd-click opens the destination from the Markdown label');
+  await ui(`s.setPrefs('editorMode','live');`);
+
+  await ui(`
+    await ipc.write('Audit-task.md','- [ ] Original audit task\\r\\n');
+    await ipc.write('Audit-task-query.md',${JSON.stringify('# Tasks\n\n```query\ntype:task file:Audit-task.md\nview: lines\n```\n')});
+    await s.refreshTree(); await s.openNote('Audit-task.md'); await s.openNote('Audit-task-query.md');
+  `);
+  await until(() => evaluate(`document.querySelector('.base-line-text')?.textContent==='Original audit task'`), 'A25 query shows the original task');
+  await ui(`
+    window.test.originalTaskWrite=ipc.writeIfUnchanged;
+    ipc.writeIfUnchanged=async(...args)=>{
+      await ipc.write('Audit-task.md','- [x] External audit task\\r\\n');
+      return window.test.originalTaskWrite(...args);
+    };
+    document.querySelector('.base-line input').click();
+  `);
+  try {
+    await until(() => evaluate(`document.querySelector('.base-line-text')?.textContent==='External audit task' && document.querySelector('.base-line input')?.checked`),
+      'A25 a conflicting disk edit refreshes the query text and checkbox');
+    assert.equal(readFileSync(path.join(vault, 'Audit-task.md'), 'utf8'), '- [x] External audit task\r\n', 'A25 preserves the external task bytes');
+  } finally { await ui('ipc.writeIfUnchanged=window.test.originalTaskWrite;'); }
+  await evaluate(`document.querySelector('.base-line input').click()`);
+  await until(() => readFileSync(path.join(vault, 'Audit-task.md'), 'utf8') === '- [ ] External audit task\r\n', 'A25 a fresh click writes the intended task');
+
+  await ui(`s.setDialog({kind:'help',doc:'GUIDE'});`);
+  await until(() => evaluate(`!!document.querySelector('.help-doc #the-graph')`), 'A34 Help heading is ready');
+  for (const [phrase, id] of [['or the graph button', 'the-graph'], ['macOS and the portable', 'updates'], ['macOS and the portable', 'updates']]) {
+    await evaluate(`(()=>{
+      document.querySelector('.help-doc').scrollTop=0;
+      const input=document.querySelector('.help-nav input');
+      input.value=${JSON.stringify(phrase)};
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      [...document.querySelectorAll('.help-hit')].find(item=>item.textContent.includes(${JSON.stringify(phrase)}))?.click();
+    })()`);
+    await until(() => evaluate(`(()=>{
+      const body=document.querySelector('.help-doc'), heading=body.querySelector('#${id}');
+      const offset=heading.getBoundingClientRect().top-body.getBoundingClientRect().top;
+      return body.scrollTop>0 && offset>=-2 && offset<body.clientHeight;
+    })()`), `A34 Help scrolls to ${id} even on a repeated result`);
+  }
+  await ui(`s.setDialog(null); await s.openNote('Audit.md');`);
+
+  await ui(`
+    await ipc.write('Audit-views.base',${JSON.stringify('views:\n  - {type: table, name: Alpha}\n  - {type: list, name: Beta}\n  - {type: cards, name: Gamma}\n')});
+    await ipc.write('Audit-views.md',${JSON.stringify('# Views\n\n![[Audit-views.base#Alpha]]\n\n![[Audit-views.base#Beta]]\n')});
+    await s.refreshTree(); await s.openNote('Audit-views.md');
+  `);
+  const activeViews = () => evaluate(`[...document.querySelectorAll('.cm-nz-embed .base-tabs button.active')].map(button=>button.textContent.trim())`);
+  await until(async () => (await activeViews()).join(',')==='Alpha,Beta', 'A24 each embed respects its named initial view');
+  await evaluate(`[...document.querySelectorAll('.cm-nz-embed .base-tabs button')].find(button=>button.textContent.trim()==='Gamma').click()`);
+  await until(async () => (await activeViews()).join(',')==='Gamma,Beta', 'A24 changing an embed leaves its neighbor unchanged');
+
+  const card = {id:'audit-card',path:'moves/peer.md',line:1,deck:'Audit',kind:'basic',
+    front:'![Card picture](./pixel.png) [Card link](./peer.md)',back:'Audit answer',state:0,due:0,intervals:['1m','2m','3m','4m']};
+  await ui(`
+    window.test.srsCalls={grade:0,restore:0,queue:0};
+    window.test.oldSrs={srsLoad:ipc.srsLoad,srsQueue:ipc.srsQueue,srsGrade:ipc.srsGrade,srsRestore:ipc.srsRestore};
+    ipc.srsLoad=async()=>({});
+    ipc.srsQueue=async()=>{
+      if(++window.test.srsCalls.queue===2)throw Error('injected queue refresh failure');
+      return [${JSON.stringify(card)}];
+    };
+    ipc.srsGrade=()=>{
+      window.test.srsCalls.grade++;
+      return new Promise(resolve=>window.test.completeAuditGrade=()=>resolve({state:2,due:1,reps:1,lapses:0}));
+    };
+    ipc.srsRestore=async()=>{if(++window.test.srsCalls.restore===1)throw Error('injected audit Undo failure');};
+    s.setDialog({kind:'review',deck:null});
+  `);
+  try {
+    await until(() => evaluate(`(()=>{const img=document.querySelector('.srs-face img');return img?.naturalWidth===1 && img.src.includes('/moves/pixel.png');})()`), 'A29 flashcard image uses the source note directory');
+    assert.equal(await evaluate(`(()=>{
+      const control=document.querySelector('.srs-show');control.focus();
+      return ['Enter',' '].every(key=>control.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})));
+    })()`), true, 'A27 flashcard shortcuts do not capture keys from a focused control');
+    await evaluate(`document.querySelector('.srs-show').click(); document.querySelectorAll('.srs-actions button')[2].click();
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'3',bubbles:true,cancelable:true}));
+      window.test.completeAuditGrade();`);
+    await until(() => evaluate(`!!document.querySelector('.srs-session-head button.icon:not([disabled])')`), 'A28 undo stays available after grade succeeds and reload fails');
+    assert.equal(await evaluate('window.test.srsCalls.grade'), 1, 'A28 an in-flight grade can only be recorded once');
+    assert.equal(await evaluate(`!!document.querySelector('.srs-card')`), false, 'A28 a failed refresh cannot grade the same displayed card again');
+    const undo = `document.querySelector('.srs-session-head button.icon')`;
+    await evaluate(`${undo}.click()`);
+    await until(() => evaluate(`window.test.srsCalls.restore===1 && !${undo}.disabled`), 'A28 failed Undo can be retried');
+    await evaluate(`${undo}.click()`);
+    await until(() => evaluate(`window.test.srsCalls.restore===2 && !!document.querySelector('.srs-show')`), 'A28 successful retry restores the card');
+    await evaluate(`document.querySelector('.srs-face a').click()`);
+    await until(() => ui(`return s.state.active==='moves/peer.md';`), 'A29 flashcard link opens relative to the source note');
+  } finally { await ui(`Object.assign(ipc,window.test.oldSrs); s.setDialog(null);`); }
+  await ui(`await s.openNote('Audit.md');`);
+
+  for (const rtl of [false,true]) {
+    const [left, pivot, right] = ['left','pivot','right'].map(name=>`Audit-tab-${name}-${rtl}.md`);
+    const visual = [left,pivot,right];
+    await ui(`
+      const tabs=${JSON.stringify(visual)};
+      const original=[...s.state.tabs];
+      for (const file of tabs) {await ipc.write(file,'Audit tab'); await s.openNote(file);}
+      s.setState('tabs',${rtl} ? [...tabs.reverse(),...original] : [...original,...tabs]);
+      const strip=document.querySelector('.tabs'); strip.style.direction=${JSON.stringify(rtl?'rtl':'ltr')};
+      document.querySelector('.tab[title="${pivot}"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:200,clientY:100}));
+      const {t}=await import('/src/core/i18n.ts');
+      [...document.querySelectorAll('.context-menu .menu-item')].find(item=>item.textContent.trim()===t('Close tabs to the right')).click();
+    `);
+    await until(() => ui(`return !s.state.tabs.includes(${JSON.stringify(right)});`), 'A32 closes the tab on the visual right');
+    assert.equal(await ui(`return s.state.tabs.includes(${JSON.stringify(left)})&&s.state.tabs.includes(${JSON.stringify(pivot)});`), true, 'A32 preserves the pivot and visual left tabs');
+    await ui(`document.querySelector('.tabs').style.removeProperty('direction'); await s.closeTab(${JSON.stringify(left)}); await s.closeTab(${JSON.stringify(pivot)});`);
+  }
+
+  await ui(`
+    await ipc.write('Audit-Graph-Source.md','Graph source');
+    await ipc.write('Audit-Graph-Target.md','Graph target');
+    await s.refreshTree();
+    window.test.auditGraphPrefs=s.prefs.graph;
+    window.test.auditGraphRead=ipc.graphLinks;
+    s.setPrefs('graph',{folders:false,links:true,tags:false});
+    s.setGraphOpen(true);
+  `);
+  const graphSummary = () => evaluate(`document.querySelector('.graph-title small')?.textContent`);
+  const graphCounts = async () => ((await graphSummary()) ?? '')
+    .replace(/[۰-۹٠-٩]/g, digit => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(digit) % 10))
+    .match(/\d+/g)?.map(Number) ?? [];
+  try {
+    await until(async () => (await graphCounts())[0]>0, 'A14 graph loads notes');
+    const edges = (await graphCounts()).at(-1);
+    await ui(`await ipc.write('Audit-Graph-Source.md','[[Audit-Graph-Target]]'); await s.refreshTree();`);
+    await until(async () => (await graphCounts()).at(-1)===edges+1, 'A14 graph sees a new link without changing the note tree');
+    const summary = await graphSummary();
+    await ui(`ipc.graphLinks=async()=>{window.test.auditGraphFailure=true;throw Error('injected graph fetch failure');}; await s.refreshTree();`);
+    await until(() => evaluate('window.test.auditGraphFailure'), 'A14 graph refresh failure is injected');
+    await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+    assert.equal(await graphSummary(), summary, 'A14 an intermittent refresh failure preserves existing links');
+  } finally { await ui(`ipc.graphLinks=window.test.auditGraphRead; s.setGraphOpen(false); s.setPrefs('graph',window.test.auditGraphPrefs);`); }
 
   await ui(`
     s.editorView().focus(); window.test.auditPreviousFocus=document.activeElement;

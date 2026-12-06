@@ -98,37 +98,37 @@ gaps and require a disposable vault. On Linux the audit runs through
 | A1 | Export Markdown to the source or a hard-link alias. The original bytes remain unchanged. | `markdown_export_rejects_source_alias`, audit A1 |
 | A2 | A note write fails, then the user undoes to the saved version. Flush never replays the older failed write. | Stability A2 |
 | A3 | Edit the source block while creating its link. Rebase a safe edit or cancel without discarding changes. | Audit A3 safe rebase and cancellation |
-| A4 | Change tabs before Clipboard Cut/Paste resolves. No edit reaches the new tab. | Audit A4 delayed paste; delayed cut manual |
+| A4 | Change tabs before Clipboard Cut/Paste resolves. Returning to the original tab cannot revive the edit. | Audit A4 delayed paste and delayed cut after switching away and back |
 | A5 | Import into a CRLF note while editing above the insertion point. Preserve line endings and rebase the range. | Stability A5, existing CRLF and attachment cases |
 | A6 | Leave a table while importing a file. The original cell receives the link or the saved link is offered explicitly. | Audit A6 delayed import to original CRLF cell; removed cell manual |
 | A7 | Move a note away from a relative outgoing target. The target still resolves. | `move_rebases_explicit_relative_links_leaving_the_note`, audit A7 |
-| A8 | Move an open tab and fail a rewrite after the rename. The UI reconciles to the actual path and reports any incomplete rollback. | Audit A8 success path; rollback injection pending |
+| A8 | Move an open tab and fail a rewrite after the rename. The UI reconciles to the actual path and reports any incomplete rollback. | Audit A8 success path; Rust `restores_original_path_and_bytes_when_a_rewrite_fails_after_write` and `reports_partial_rollback_and_keeps_external_edits` |
 | A9 | Switch tabs with dirty database source, then change the file on disk. Keep the draft and flag the conflict. | Audit A9 |
 | A10 | Capture to the open read-only note. The new entry persists in that note. | Audit A10 |
 | A11 | Remove a single added file from Snapshot. Confirm, snapshot the old state and remove only that file. | Core `snapshots_diff_and_restore`; dialog path manual |
 | A12 | Duplicate a dirty note or its folder. The copy contains the latest saved bytes. | Audit A12 dirty note; folder and failure manual |
-| A13 | Select a PDF annotation and move focus to the sidebar. Delete does not remove it. | Manual |
-| A14 | Change an existing graph link on disk. New data appears while surviving nodes retain position. | Manual |
+| A13 | Select a PDF annotation and move focus outside the reader. Delete does not remove it. | Audit A13 checks Delete both outside and inside the reader |
+| A14 | Change an existing graph link on disk. New data appears while surviving nodes retain position. | Audit A14 link-only update and failed refresh; visual node position manual |
 | A15 | Clear or change search while an earlier request is pending. Old hits, errors and loading state cannot win. | Audit A15 stale error after fresh result; Clear and Vault context manual |
 | A16 | Open a line result from Preview only. The active editor reaches the requested line. | Audit A16 |
 | A17 | Classify a dotted folder and extensionless file by filesystem type. | Audit A17 |
-| A18 | Create Vault with a nonempty folder containing no notes. No Welcome note is written. | Manual native dialog |
-| A19 | Remove and recreate the same attachment path. The file viewer recovers. | Manual file watcher |
-| A20 | Change an open background attachment. The unrelated foreground PDF is not remounted. | Manual file watcher |
-| A21 | Read two PDFs at the same relative path in different vaults and follow a page link. Position is isolated and the link is consumed. | Manual |
-| A22 | Ctrl/Cmd-click a Markdown link label in Source. The intended target opens. | Manual editor input |
+| A18 | Create Vault with a nonempty folder containing no notes. No Welcome note is written. | Rust `welcome_creation_keeps_nonempty_folders_and_previous_vault_intact`; native picker manual |
+| A19 | Remove and recreate the same attachment path. The file viewer recovers. | Audit A19 deletes and recreates an open image |
+| A20 | Change an open background attachment. The unrelated foreground PDF is not remounted. | Audit A20 updates a background image while the PDF stays open |
+| A21 | Read two PDFs at the same relative path in different vaults and follow a page link. Position is isolated and the link is consumed. | Audit A21 opens at an annotation and consumes the jump; cross-vault position manual |
+| A22 | Ctrl/Cmd-click a Markdown link label in Source. The intended target opens. | Audit A22 clicks the label with Ctrl or Cmd |
 | A23 | Copy embed links for same-named assets in two folders. The links resolve distinctly. | Audit A23 for root and nested copies |
-| A24 | Select a view in one of two embeds. The other embed retains its declared view. | Manual |
-| A25 | Move or edit a Task after a query result loads. Reject the old revision and refresh the checkbox. | Core `query_blocks` covers the result; race manual |
+| A24 | Select a view in one of two embeds. The other embed retains its declared view. | Audit A24 checks two named views on the same note |
+| A25 | Edit a Task after a query result loads. Reject the old revision and refresh the checkbox. | Audit A25 injects a disk change before the conditional write, then verifies a fresh click |
 | A26 | Reject a database write. The saved source and draft stay distinct and retry remains possible. | Audit A26 |
-| A27 | Press Space/Enter on a focused flashcard control. The control's own action wins. | Manual keyboard |
-| A28 | Fail a flashcard restore. The same Undo can be retried and Grade is serialized. | Manual failure injection |
-| A29 | Review a card sourced from another directory. Local assets and links use the card's path. | Manual |
+| A27 | Press Space/Enter on a focused flashcard control. The control's own action wins. | Audit A27 checks that the review shortcut leaves both keys to the focused control |
+| A28 | Fail a flashcard restore. The same Undo can be retried and Grade is serialized. | Audit A28 injects queue refresh and Undo failures and checks a single Grade plus retry |
+| A29 | Review a card sourced from another directory. Local assets and links use the card's path. | Audit A29 checks relative image and note destinations |
 | A30 | Record and display Ctrl/Cmd plus minus. Parsing retains the minus key. | Stability A30; physical key manual |
 | A31 | Browse for an in-vault directory. The platform-relative path is accepted and a similarly named sibling is excluded. | Audit A31 on Linux; configured on macOS and Windows |
-| A32 | Close tabs visually right of a tab in RTL. Only those tabs close. | Manual |
+| A32 | Close tabs visually right of a tab in RTL or LTR. Only those tabs close. | Audit A32 invokes the menu for both visual directions |
 | A33 | Tab through Command Palette and dismiss it. Focus stays in the palette and then returns. | Audit A33 Tab, Shift-Tab and Escape |
-| A34 | Pick a Help result on the current page. Scroll to its heading. | Manual |
+| A34 | Pick a Help result on the current page. Scroll to its heading even when selected again. | Audit A34 switches targets and repeats the same result |
 | A35 | Render two physical page sizes and then reuse both SVGs by hash. Each page keeps its own width. | `cached_preview_keeps_physical_page_sizes`; visual zoom manual |
 | A36 | Apply Page setup in preview-only layout. The note buffer changes and persists. | Audit A36 Preview only write and Read only guard |
 | B1 | Mix English and Persian siblings and children. Direction follows each item and its continuations. | `list_direction_contract`, audit B1, editor modes |
@@ -156,10 +156,17 @@ headless Chromium. The reading suite passed at 1280 and 900 pixels, covering
 220 wheel steps and eight click/type/undo cases. The Rust suite reported 115
 passed and five ignored. Windows and macOS results remain pending CI.
 
+The follow-up audit passed in English and Persian on Linux. It included
+late clipboard actions, attachment recovery, PDF navigation and focus,
+stale task writes, independent database embeds, flashcard review and Undo,
+visual tab direction, graph refresh, and repeated Help navigation. Rust
+reported 118 passed and five ignored, including the welcome and rollback
+failure cases.
+
 Before merging future changes to asynchronous writes, cover the captured
 destination and a late response. For Markdown syntax or direction, cover
 Live and the affected export using a shared fixture. Require the relevant
 checks for changes that can lose data, write to the wrong destination, or
 regress supported exports. Manual cases in the table require separate
-verification, including failure during rollback and inspection of markers
-across export formats.
+verification, including desktop reconciliation after a partial rollback and
+inspection of markers across export formats.

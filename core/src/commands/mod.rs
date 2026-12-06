@@ -33,7 +33,7 @@ fn ok<T: Serialize>(v: T) -> Result<Value, Value> {
 pub fn dispatch(state: &AppState, cmd: &str, a: &Value) -> Result<Value, Value> {
     if cmd == "open_vault" {
         let _session = state.vault_session.write().unwrap();
-        return out(vault::open_vault(state, arg(a, "path")?));
+        return out(vault::open_vault(state, arg(a, "path")?, opt(a, "welcome")));
     }
     if cmd == "rename_entry" || cmd == "write_if_unchanged" {
         let _session = state.vault_session.write().unwrap();

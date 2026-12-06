@@ -13,7 +13,8 @@ import { baseDraftKey, baseDrafts, editBaseDraft, readBaseDraft, revertBaseDraft
 import { BaseCell, BaseResult, ipc, stem } from "../core/ipc";
 import { cellSource, cellText, editBase, parseInput, setNoteProperty, setViewOption, addView, removeView } from "../core/bases";
 import { fileSrc } from "../core/native";
-import { openNote, prefs, root, state, tree } from "../core/store";
+import { acceptDiskText } from "../core/noteBuffers";
+import { openNote, pauseNoteSaves, prefs, root, state, tree, vaultChanging } from "../core/store";
 import { askText, openMenuAt, MenuItem } from "./primitives";
 import { parseDocument } from "yaml";
 import { DragProjection, dragItems, endNativeDrag, nativeDropRect, pulseDrop, settleDragItems, startNativeDrag } from "./dragMotion";
@@ -506,38 +507,32 @@ export default function BaseView(props: BaseViewProps) {
 
   const toggleTask = async (path: string, line: number, expected: string, revision?: string) => {
     const vault = root();
-    if (!vault) return;
-    const buf = state.buffers[path];
-    const text = buf?.content ?? (await ipc.read(path));
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-    if (root() !== vault || state.buffers[path] !== buf || (buf && buf.content !== text)) return;
-    const lines = text.split("\n");
-    const l = lines[line - 1];
-    if (l === undefined || l.trimEnd() !== expected.trimEnd() || Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") !== revision) {
-      bump();
-      throw new Error(t("This task has changed. Check the refreshed results."));
-    }
-    const m = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/.exec(l);
-    if (!m) return;
-    lines[line - 1] = m[1] + (m[2] === " " ? "x" : " ") + m[3] + l.slice(m[0].length);
-    const next = lines.join("\n");
-    if (buf) {
-      const { applyText } = await import("../core/blocks");
-      if (root() !== vault || state.buffers[path] !== buf || buf.content !== text) {
-        bump();
-        throw new Error(t("This task has changed. Check the refreshed results."));
-      }
-      applyText(path, next);
-      const { saveAll } = await import("../core/store");
-      await saveAll();
-    } else {
-      if (await ipc.read(path) !== text || root() !== vault || state.buffers[path]) {
-        bump();
-        throw new Error(t("This task has changed. Check the refreshed results."));
-      }
+    const changed = () => new Error(t("This task has changed. Check the refreshed results."));
+    if (!vault || vaultChanging()) throw changed();
+    const resume = await pauseNoteSaves();
+    try {
+      if (root() !== vault || vaultChanging()) throw changed();
+      const buffer = state.buffers[path];
+      const text = await ipc.read(path);
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+      const lines = text.split("\n");
+      const source = lines[line - 1];
+      const marker = source && /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/.exec(source);
+      if (root() !== vault || vaultChanging() || state.buffers[path] !== buffer ||
+          (buffer && buffer.content !== text) || !marker || source.trimEnd() !== expected.trimEnd() ||
+          Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") !== revision) throw changed();
+      lines[line - 1] = marker[1] + (marker[2] === " " ? "x" : " ") + marker[3] + source.slice(marker[0].length);
+      const next = lines.join("\n");
       await ipc.writeIfUnchanged(path, next, vault, text);
+      if (root() === vault && state.buffers[path]) acceptDiskText(path, next);
+      app.events.emit("vault:changed", undefined);
+    } catch (error) {
+      if (root() === vault && !vaultChanging()) await ipc.indexUpdate([path]).catch(() => {});
+      throw error;
+    } finally {
+      resume();
+      if (root() === vault) bump();
     }
-    app.events.emit("vault:changed", undefined);
   };
 
   const LinesLayout = () => (
@@ -555,10 +550,11 @@ export default function BaseView(props: BaseViewProps) {
                       <Show when={task}>
                       <input type="checkbox" checked={task![1] !== " "} onChange={(e) => {
                         const box = e.currentTarget;
+                        box.disabled = true;
                         void toggleTask(row.path, line, text, row.revision).catch((error) => {
                           box.checked = task![1] !== " ";
                           notify(String(error), "error");
-                        });
+                        }).finally(() => { box.disabled = false; });
                       }} />
                       </Show>
                       <span class="base-line-text" onClick={() => void openNote(row.path, { line })}>

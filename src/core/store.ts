@@ -42,7 +42,7 @@ export async function refreshTree() {
   }
 }
 
-export async function openVault(path: string) {
+export async function openVault(path: string, welcome?: string) {
   if (vaultChanging()) return;
   setVaultChanging(true);
   nextNoteOpen();
@@ -51,7 +51,7 @@ export async function openVault(path: string) {
     await saveAll();
     let entries: Entry[];
     try {
-      entries = await ipc.openVault(path);
+      entries = await ipc.openVault(path, welcome);
     } catch (e) {
       notify(t("Cannot open vault: {error}", { error: e }), "error");
       setPrefs("recentVaults", (r) => r.filter((p) => p !== path));

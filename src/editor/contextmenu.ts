@@ -7,7 +7,7 @@ import { EditorView } from "@codemirror/view";
 import { openMenu, MenuItem } from "../ui/primitives";
 import { onSpellMenu, openPath, replaceMisspelling, addToDictionary } from "../core/native";
 import { ipc } from "../core/ipc";
-import { root, state } from "../core/store";
+import { noteOpenRevision, root, state } from "../core/store";
 import { exportNote, exportFormats, exportLabel } from "../core/render";
 import {
   toggleInline, setBlockStyle, toggleList, insertLink, insertTable, insertMath, insertFootnote,
@@ -81,9 +81,11 @@ export async function clipboard(view: EditorView, op: "cut" | "copy" | "paste" |
   view.focus();
   const start = view.state;
   const vault = root(), path = state.active;
+  const revision = noteOpenRevision();
   const { from, to } = start.selection.main;
   const current = () => root() === vault && state.active === path && view.dom.isConnected &&
-    view.state.doc === start.doc && view.state.selection.eq(start.selection) && !view.state.readOnly;
+    noteOpenRevision() === revision && view.state.doc === start.doc &&
+    view.state.selection.eq(start.selection) && !view.state.readOnly;
   if (op === "copy" || op === "cut") {
     const native = view.state.readOnly ? window.getSelection() : null;
     const visible = native?.anchorNode && view.contentDOM.contains(native.anchorNode) ? native.toString() : "";

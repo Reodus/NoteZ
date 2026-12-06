@@ -449,14 +449,22 @@ export default function GraphView() {
   }
 
   let graphRequest = 0;
+  let graphVault: string | null = null;
   async function loadExtra() {
     const request = ++graphRequest;
     const vault = root();
     const ex = [...prefs.excludedFolders];
-    const [links, meta] = await Promise.all([ipc.graphLinks(ex).catch(() => [] as [string, string][]), ipc.noteMeta().catch(() => ({}))]);
+    const [links, meta] = await Promise.allSettled([ipc.graphLinks(ex), ipc.noteMeta()]);
     if (request !== graphRequest || root() !== vault) return false;
-    data.links = links;
-    data.tags = Object.fromEntries(Object.entries(meta).map(([p, m]) => [p, m.tags ?? []]).filter(([, t]) => t.length));
+    if (vault !== graphVault) {
+      graphVault = vault;
+      data.links = [];
+      data.tags = {};
+    }
+    if (links.status === "fulfilled") data.links = links.value;
+    if (meta.status === "fulfilled") {
+      data.tags = Object.fromEntries(Object.entries(meta.value).map(([p, m]) => [p, m.tags ?? []]).filter(([, t]) => t.length));
+    }
     return true;
   }
 
@@ -625,7 +633,15 @@ export default function GraphView() {
   };
 
   onMount(async () => {
-    const refresh = () => void loadExtra().then((ready) => { if (ready) rebuild(); });
+    let fitted = false;
+    const refresh = async () => {
+      if (!await loadExtra()) return;
+      rebuild();
+      if (fitted) return;
+      fitted = true;
+      sim?.tick(140);
+      fit();
+    };
     const off = app.events.on("vault:changed", refresh);
     const offOpen = app.events.on("vault:opened", refresh);
     const ro = new ResizeObserver(redraw);
@@ -645,10 +661,7 @@ export default function GraphView() {
       sim?.stop();
       cancelAnimationFrame(frame);
     });
-    if (!await loadExtra()) return;
-    rebuild();
-    sim!.tick(140);
-    fit();
+    await refresh();
   });
 
   // Opening a note anywhere (sidebar, tabs, palette) leaves the graph.

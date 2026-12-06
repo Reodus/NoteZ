@@ -1,15 +1,31 @@
 use crate::{annotations, history, links, vault, AppState, Res};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub(super) fn open_vault(state: &AppState, path: String) -> Res<Vec<vault::Entry>> {
+pub(super) fn open_vault(state: &AppState, path: String, welcome: Option<String>) -> Res<Vec<vault::Entry>> {
     let root = PathBuf::from(path);
+    if let Some(text) = welcome {
+        create_welcome(&root, &text)?;
+    }
     let tree = vault::tree(&root)?;
     *state.vault.lock().unwrap() = Some(root.clone());
     *state.index.lock().unwrap() = None;
     state.world.lock().unwrap().set_vault(Some(root.clone()));
     state.snippets.lock().unwrap().set_vault(Some(root));
     Ok(tree)
+}
+
+fn create_welcome(root: &Path, text: &str) -> Res<()> {
+    let mut staged = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    staged.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(root).map_err(|e| e.to_string())? {
+        if entry.map_err(|e| e.to_string())?.path() != staged.path() {
+            return Err("The folder is no longer empty.".into());
+        }
+    }
+    staged.persist_noclobber(root.join("Welcome.md")).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(super) fn list_tree(state: &AppState) -> Res<Vec<vault::Entry>> {
@@ -86,59 +102,129 @@ pub(super) fn rename_entry(state: &AppState, from: String, to: String, update_li
         else if let Some(rest) = note.strip_prefix(&from).filter(|p| p.starts_with('/')) { format!("{to}{rest}") }
         else { note.to_string() }
     };
-    let writes = plan.into_iter().map(|(note, text)| {
-        let before = vault::read(&root, &note)?;
-        Ok((note.clone(), destination(&note), before, text))
-    }).collect::<Res<Vec<_>>>()?;
-    vault::rename(&root, &from, &to)?;
-    let mut changed = Vec::new();
-    let mut error = None;
-    for (_, note, _, text) in &writes {
-        if let Err(e) = state.rewrite(&root, note, text, "before-link-update") {
-            error = Some(e);
-            break;
-        }
-        changed.push(note.clone());
-    }
-    let mut path = to.clone();
-    if let Some(message) = &mut error {
-        // Include the failing write: the disk write may have succeeded before
-        // its index update failed.
-        let mut unrestored = Vec::new();
-        for (_, note, before, _) in writes.iter().take(changed.len() + 1).rev() {
-            if let Err(e) = vault::write(&root, note, before) {
-                unrestored.push(note.clone());
-                message.push_str(&format!("\nCould not restore {note}: {e}"));
-            }
-        }
-        changed = unrestored;
-        match vault::rename(&root, &to, &from) {
-            Ok(()) => {
-                path = from.clone();
-                for note in &mut changed {
-                    if let Some((original, _, _, _)) = writes.iter().find(|(_, new, _, _)| new == note) {
-                        *note = original.clone();
-                    }
-                }
-            }
-            Err(e) => message.push_str(&format!("\nCould not restore the original path: {e}")),
-        }
-    }
-    if path == to {
+    let writes: Vec<_> = plan.iter().map(|edit| (edit, destination(&edit.path))).collect();
+    let mut result = apply_rename(&root, &from, &to, &writes, |note, text| {
+        state.rewrite(&root, note, text, "before-link-update")
+    })?;
+    if result.path == to {
         history::rename(&root, &from, &to);
         annotations::rename(&root, &from, &to);
     }
     if let Err(e) = state.with_index(|i, r| {
         i.refresh(r, &from);
         i.refresh(r, &to);
-        for (old, new, _, _) in &writes {
-            i.refresh(r, if path == to { new } else { old });
+        for (edit, new) in &writes {
+            i.refresh(r, if result.path == to { new } else { &edit.path });
         }
     }) {
-        let message = error.get_or_insert_with(String::new);
+        let message = result.error.get_or_insert_with(String::new);
         message.push_str(&format!("\nCould not refresh the index: {e}"));
     }
-    Ok(RenameResult { path, changed, error })
+    Ok(result)
+}
+
+fn apply_rename(root: &Path, from: &str, to: &str, writes: &[(&links::RenameEdit, String)],
+    mut rewrite: impl FnMut(&str, &str) -> Res<()>) -> Res<RenameResult> {
+    vault::rename(root, from, to)?;
+    for (index, (edit, note)) in writes.iter().enumerate() {
+        let (write, attempted) = match vault::read(root, note) {
+            Ok(text) if text == edit.before => (rewrite(note, &edit.after), true),
+            Ok(_) => (Err(format!("{note} changed while preparing link updates.")), false),
+            Err(error) => (Err(format!("Could not read {note}: {error}")), false),
+        };
+        let Err(mut error) = write else { continue };
+        let mut unrestored = Vec::new();
+        if !attempted {
+            unrestored.push((edit, note));
+        }
+        // The failing write may have reached disk. Restore only content this
+        // transaction wrote, preserving changes made by another editor.
+        for (edit, note) in writes[..index + usize::from(attempted)].iter().rev() {
+            let restore = match vault::read(root, note) {
+                Ok(text) if text == edit.before => Ok(()),
+                Ok(text) if text == edit.after => vault::write(root, note, &edit.before),
+                Ok(_) => Err("the file changed elsewhere".to_string()),
+                Err(error) => Err(error),
+            };
+            if let Err(reason) = restore {
+                error.push_str(&format!("\nCould not restore {note}: {reason}"));
+                unrestored.push((edit, note));
+            }
+        }
+        let path = match vault::rename(root, to, from) {
+            Ok(()) => from,
+            Err(reason) => {
+                error.push_str(&format!("\nCould not restore the original path: {reason}"));
+                to
+            }
+        };
+        let changed = unrestored.into_iter().map(|(edit, note)| if path == from { edit.path.clone() } else { note.clone() }).collect();
+        return Ok(RenameResult { path: path.into(), changed, error: Some(error) });
+    }
+    Ok(RenameResult { path: to.into(), changed: writes.iter().map(|(_, note)| note.clone()).collect(), error: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_creation_keeps_nonempty_folders_and_previous_vault_intact() {
+        let current = tempfile::tempdir().unwrap();
+        let existing = tempfile::tempdir().unwrap();
+        let state = AppState::new(None);
+        let current_path = current.path().to_string_lossy().into_owned();
+        let existing_path = existing.path().to_string_lossy().into_owned();
+        open_vault(&state, current_path, Some("Welcome\n".into())).unwrap();
+        assert_eq!(vault::read(current.path(), "Welcome.md").unwrap(), "Welcome\n");
+        std::fs::write(existing.path().join(".existing"), "keep this").unwrap();
+        assert!(open_vault(&state, existing_path.clone(), Some("Welcome\n".into())).is_err());
+        assert_eq!(state.root().unwrap(), current.path());
+        open_vault(&state, existing_path, None).unwrap();
+        assert_eq!(state.root().unwrap(), existing.path());
+        assert!(!existing.path().join("Welcome.md").exists());
+        assert_eq!(std::fs::read_to_string(existing.path().join(".existing")).unwrap(), "keep this");
+        assert_eq!(std::fs::read_dir(existing.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restores_original_path_and_bytes_when_a_rewrite_fails_after_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        vault::write(root, "source.md", "original\r\n").unwrap();
+        vault::write(root, "ref.md", "[[source]]\r\n").unwrap();
+        let edit = links::RenameEdit { path: "ref.md".into(), before: "[[source]]\r\n".into(), after: "[[moved]]\r\n".into() };
+        let result = apply_rename(root, "source.md", "moved.md", &[(&edit, "ref.md".into())], |note, text| {
+            vault::write(root, note, text)?;
+            Err("injected failure after the write".into())
+        }).unwrap();
+        assert_eq!(result.path, "source.md");
+        assert!(result.changed.is_empty());
+        assert!(result.error.is_some());
+        assert_eq!(vault::read(root, "source.md").unwrap(), "original\r\n");
+        assert_eq!(vault::read(root, "ref.md").unwrap(), "[[source]]\r\n");
+        assert!(!root.join("moved.md").exists());
+    }
+
+    #[test]
+    fn reports_partial_rollback_and_keeps_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        vault::write(root, "source.md", "original").unwrap();
+        vault::write(root, "ref.md", "[[source]]").unwrap();
+        let edit = links::RenameEdit { path: "ref.md".into(), before: "[[source]]".into(), after: "[[moved]]".into() };
+        let result = apply_rename(root, "source.md", "moved.md", &[(&edit, "ref.md".into())], |_, _| {
+            vault::write(root, "source.md", "external replacement")?;
+            vault::write(root, "ref.md", "external edit")?;
+            Err("injected failure during rewrite".into())
+        }).unwrap();
+        assert_eq!(result.path, "moved.md");
+        assert_eq!(result.changed, ["ref.md"]);
+        assert!(result.error.unwrap().contains("Could not restore the original path"));
+        assert_eq!(vault::read(root, "source.md").unwrap(), "external replacement");
+        assert_eq!(vault::read(root, "moved.md").unwrap(), "original");
+        assert_eq!(vault::read(root, "ref.md").unwrap(), "external edit");
+    }
 }
 
 pub(super) fn delete_entry(state: &AppState, path: String) -> Res<()> {

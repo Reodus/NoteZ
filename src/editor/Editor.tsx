@@ -188,11 +188,14 @@ export function openLinkTarget(target: string, markdown = false, from = state.ac
   const lower = name.toLowerCase();
   const file = hit ?? (!explicit ? files.find((p) => p.toLowerCase() === lower) ?? files.find((p) => p.toLowerCase().endsWith("/" + lower)) : undefined);
   if (!file) return false;
+  const vault = root();
   void openNote(file).then(() => {
-    if (!/\.pdf$/i.test(file) || !sub) return;
+    if (!vault || root() !== vault || state.active !== file || !/\.pdf$/i.test(file) || !sub) return;
     const q = new URLSearchParams(/^\d+$/.test(sub) ? `page=${sub}` : sub);
-    const page = Number(q.get("page")) || undefined;
-    setPdfJump({ path: file, page, annotation: q.get("annotation") ?? undefined, n: Date.now() });
+    const number = Number(q.get("page"));
+    const page = Number.isSafeInteger(number) && number > 0 ? number : undefined;
+    const annotation = q.get("annotation") || undefined;
+    if (page || annotation) setPdfJump({ vault, path: file, page, annotation });
   });
   return true;
 }

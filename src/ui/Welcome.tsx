@@ -2,7 +2,6 @@ import { For, Show } from "solid-js";
 import { openDialog as pickFolder } from "../core/native";
 import { FolderOpen, FolderPlus, Clock, X, FileText, Sparkles, Languages, PenTool } from "lucide-solid";
 import { prefs, setPrefs, openVault } from "../core/store";
-import { ipc } from "../core/ipc";
 import { notify } from "../core/app";
 import { ask, inspectPath } from "../core/native";
 
@@ -54,20 +53,12 @@ async function createVault() {
         { title: t("Create vault"), kind: "warning", okLabel: t("Open as vault"), cancelLabel: t("Cancel") },
       );
       if (!ok) return;
-    } else {
-      await ipc.openVault(picked);
-      if ((await inspectPath(picked, null, true)).entries !== 0) throw new Error(t("The folder is no longer empty."));
-      await ipc.createNote("Welcome.md");
-      await ipc.write(
-        "Welcome.md",
-        WELCOME_NOTE,
-      );
     }
+    await openVault(picked, entries ? undefined : WELCOME_NOTE);
   } catch (e) {
     notify(String(e), "error");
     return;
   }
-  await openVault(picked);
 }
 
 export default function Welcome() {

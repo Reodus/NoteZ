@@ -250,9 +250,14 @@ fn moved(p: &str, from: &str, to: &str) -> Option<String> {
     }
 }
 
-/// New texts of the notes whose links point at `from` (or into it), keyed by
-/// their path *before* the move.
-pub fn plan_rename(idx: &Index, root: &Path, from: &str, to: &str) -> Vec<(String, String)> {
+pub(crate) struct RenameEdit {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// Original and rewritten texts keyed by their path before the move.
+pub(crate) fn plan_rename(idx: &Index, root: &Path, from: &str, to: &str) -> Vec<RenameEdit> {
     let r = Resolver::new(idx, root);
     let folder = !r.is_note(from) && vault::resolve(root, from).map(|p| p.is_dir()).unwrap_or(false);
     let new_stem = stem_of(to).to_lowercase();
@@ -321,7 +326,7 @@ pub fn plan_rename(idx: &Index, root: &Path, from: &str, to: &str) -> Vec<(Strin
             last = e;
         }
         out.push_str(&text[last..]);
-        plan.push((note.clone(), out));
+        plan.push(RenameEdit { path: note.clone(), before: text, after: out });
     }
     plan
 }
@@ -401,6 +406,10 @@ pub fn refs(idx: &Index, root: &Path, path: &str) -> usize {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn plan_rename(idx: &Index, root: &Path, from: &str, to: &str) -> Vec<(String, String)> {
+        super::plan_rename(idx, root, from, to).into_iter().map(|edit| (edit.path, edit.after)).collect()
+    }
 
     fn vault(name: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, Index) {
         let dir = std::env::temp_dir().join(format!("notez-links-{}-{name}", std::process::id()));

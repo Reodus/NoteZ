@@ -6,7 +6,7 @@ import katex from "katex";
 import { Modal } from "./primitives";
 import { ipc, stem, SrsCard, SrsSched } from "../core/ipc";
 import { app, notify } from "../core/app";
-import { openNote, prefs, setDialog } from "../core/store";
+import { openNote, prefs, root, setDialog, vaultChanging } from "../core/store";
 import { previewHtml } from "../core/blocks";
 import { hydrateImages } from "../editor/livepreview";
 import { srsSettings } from "../core/srs";
@@ -30,8 +30,11 @@ async function renderInto(el: HTMLElement, md: string, path: string, current: ()
       const target = a.dataset.target ?? a.getAttribute("href");
       if (!target) return;
       e.preventDefault();
+      const vault = root();
       setDialog(null);
-      void import("../editor/Editor").then((m) => m.openLinkTarget(target, !a.dataset.target, path));
+      void import("../editor/Editor").then((m) => {
+        if (root() === vault && !vaultChanging()) m.openLinkTarget(target, !a.dataset.target, path);
+      });
     }),
   );
 }
@@ -57,6 +60,10 @@ const GRADES: [1 | 2 | 3 | 4, string][] = [
 ];
 
 function Session(props: { deck: string | null; onDone: () => void }) {
+  const vault = root();
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  const current = () => !disposed && root() === vault && !vaultChanging();
   const [queue, setQueue] = createSignal<SrsCard[]>([]);
   const [loaded, setLoaded] = createSignal(false);
   const [shown, setShown] = createSignal(false);
@@ -69,6 +76,7 @@ function Session(props: { deck: string | null; onDone: () => void }) {
   /** Fetch the queue; `last` (just graded) goes after the others when it's back already. */
   const load = async (last?: string) => {
     const q = await ipc.srsQueue(props.deck, srsSettings(), [...prefs.excludedFolders]);
+    if (!current()) return;
     if (last && q.length > 1 && q[0].id === last) q.push(q.shift()!);
     setQueue(q);
     setShown(false);
@@ -76,6 +84,7 @@ function Session(props: { deck: string | null; onDone: () => void }) {
   };
   void (async () => {
     const all = await ipc.srsLoad().catch(() => ({}) as Record<string, SrsSched>);
+    if (!current()) return;
     for (const [k, v] of Object.entries(all)) sched.set(k, v);
     await load();
   })().catch((e) => notify(String(e), "error"));
@@ -83,16 +92,19 @@ function Session(props: { deck: string | null; onDone: () => void }) {
   const card = () => queue()[0];
   const grade = async (g: 1 | 2 | 3 | 4) => {
     const c = card();
-    if (!c || !shown() || busy()) return;
+    if (!c || !shown() || busy() || !current()) return;
     setBusy(true);
     try {
       const next = await ipc.srsGrade(c.id, g, srsSettings());
+      if (!current()) return;
       undo.push({ card: c, prev: sched.get(c.id) ?? null });
       setCanUndo(true);
       sched.set(c.id, next);
       setDone((n) => n + 1);
-      await load(c.id);
+      setQueue((q) => q.filter((entry) => entry.id !== c.id));
+      setShown(false);
       app.events.emit("srs:changed", undefined);
+      await load(c.id);
     } catch (e) {
       notify(String(e), "error");
     } finally {
@@ -101,10 +113,11 @@ function Session(props: { deck: string | null; onDone: () => void }) {
   };
   const back = async () => {
     const u = undo.at(-1);
-    if (!u || busy()) return;
+    if (!u || busy() || !current()) return;
     setBusy(true);
     try {
       await ipc.srsRestore(u.card.id, u.prev);
+      if (!current()) return;
       undo.pop();
       setCanUndo(undo.length > 0);
       if (u.prev) sched.set(u.card.id, u.prev);
@@ -112,8 +125,10 @@ function Session(props: { deck: string | null; onDone: () => void }) {
       setDone((n) => Math.max(0, n - 1));
       setShown(false);
       try { await load(); } finally {
-        setQueue((q) => [u.card, ...q.filter((x) => x.id !== u.card.id)]);
-        app.events.emit("srs:changed", undefined);
+        if (current()) {
+          setQueue((q) => [u.card, ...q.filter((x) => x.id !== u.card.id)]);
+          app.events.emit("srs:changed", undefined);
+        }
       }
     } catch (e) {
       notify(String(e), "error");
@@ -306,6 +321,7 @@ function Overview(props: { onStudy: (deck: string | null) => void }) {
 
 export default function ReviewView(props: { deck?: string | null; onClose: () => void }) {
   const [deck, setDeck] = createSignal<string | null | undefined>(props.deck);
+  createEffect(on(root, () => props.onClose(), { defer: true }));
   return (
     <Modal title={t("Flashcards")} subtitle={t("Cards from notes tagged #flashcards, scheduled with FSRS.")} width="min(820px, 94vw)" class="srs-dialog" onClose={props.onClose}>
       <Show when={deck() !== undefined} fallback={<Overview onStudy={(d) => setDeck(d)} />}>

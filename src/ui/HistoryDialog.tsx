@@ -6,7 +6,7 @@ import { ipc, stem, dirname, Version, SnapshotChange } from "../core/ipc";
 import { diffLines, diffStats, withContext } from "../core/diff";
 import { app, notify } from "../core/app";
 import { ask } from "../core/native";
-import { openNote, refreshTree, reloadFromDisk, saveAll, state } from "../core/store";
+import { openNote, refreshTree, reloadFromDisk, root, saveAll, state, vaultChanging } from "../core/store";
 
 import { t, tn } from "../core/i18n";
 export type HistoryTab = "note" | "deleted" | "snapshots";
@@ -224,8 +224,9 @@ function Snapshots() {
     }
   };
   const restore = async (paths: string[] | null) => {
+    const vault = root();
     const s = list()?.[sel()];
-    if (!s) return;
+    if (!vault || !s || vaultChanging() || busy()) return;
     const added = (changes() ?? []).filter((c) => c.status === "added");
     let removeAdded = false;
     if (!paths) {
@@ -243,10 +244,13 @@ function Snapshots() {
       });
       if (!removeAdded) return;
     }
+    if (root() !== vault || vaultChanging() || busy()) return;
     setBusy(true);
     try {
       await saveAll();
+      if (root() !== vault || vaultChanging()) return;
       const done = await ipc.snapshotRestore(s.id, paths, removeAdded);
+      if (root() !== vault || vaultChanging()) return;
       for (const p of done) if (state.buffers[p]) await reloadFromDisk(p).catch(() => {});
       await refreshTree();
       notify(done.length ? tn(done.length, "Restored {n} file.", "Restored {n} files.") : t("Nothing to restore."));
