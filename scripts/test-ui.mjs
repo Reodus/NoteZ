@@ -9,7 +9,7 @@ import { createServer } from 'vite';
 import { readingFixture, checkReading } from './reading-cases.mjs';
 import { checkScroll } from './scroll-cases.mjs';
 import { checkAutoPair, checkEditor } from './editor-cases.mjs';
-import { checkEditorModes } from './editor-modes-cases.mjs';
+import { checkEditorModes, checkEmptyBulletCursor } from './editor-modes-cases.mjs';
 import { checkDocumentThemes } from './theme-cases.mjs';
 import { checkTableColumns } from './column-cases.mjs';
 import { checkFootnoteComposer } from './footnote-cases.mjs';
@@ -244,6 +244,10 @@ try {
  } else if (process.argv.includes('--editor-modes')) {
   await checkEditorModes({evaluate,rpc,until,vault,scratch});
   assert.deepEqual(exceptions, []);
+ } else if (process.argv.includes('--bullet-caret')) {
+  await checkEmptyBulletCursor({evaluate,rpc,until,vault});
+  assert.deepEqual(exceptions, []);
+  console.log('Live bullet caret: RTL and LTR marker insertion and typing passed.');
  } else {
  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop workspace width');

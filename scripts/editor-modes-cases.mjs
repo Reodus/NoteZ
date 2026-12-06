@@ -2,6 +2,51 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+export async function checkEmptyBulletCursor({ evaluate, rpc, until, vault }) {
+  for (const [lang, direction, letter] of [['fa', 'rtl', 'م'], ['en', 'ltr', 'A']]) {
+    const file = `Empty-bullet-${lang}.md`;
+    writeFileSync(path.join(vault, file), `---\nlang: ${lang}\n---\n\n`);
+    await evaluate(`(async()=>{
+      const {s}=window.test;
+      await s.openNote(${JSON.stringify(file)});
+      s.setPrefs('editorMode','live');
+      const view=s.editorView();
+      view.dispatch({selection:{anchor:view.state.doc.length}});
+      view.focus();
+    })()`);
+    await rpc('Input.insertText', {text:'-'});
+    await rpc('Input.insertText', {text:' '});
+    let geometry;
+    await until(async () => {
+      geometry = await evaluate(`(()=>{
+      const view=window.test.s.editorView();
+      const {head}=view.state.selection.main;
+      const point=view.coordsAtPos(head,view.state.selection.main.assoc||1);
+      const bullet=view.contentDOM.querySelector('.cm-nz-lp-bullet');
+      const caret=view.dom.querySelector('.cm-cursor-primary')?.getBoundingClientRect();
+      if(!bullet||!caret||!point)return null;
+      const marker=bullet.getBoundingClientRect();
+      return {direction:getComputedStyle(bullet.closest('.cm-line')).direction,left:marker.left,right:marker.right,
+        caret:caret.left,point:point.left,atEnd:head===view.state.doc.length};
+      })()`);
+      return geometry && Math.abs(geometry.caret - geometry.point) < 2;
+    }, `empty ${direction} Live caret is drawn at the measured editor position`, 3000).catch((error) => {
+      throw new Error(`${error.message}\nLast caret geometry: ${JSON.stringify(geometry)}`);
+    });
+    assert.equal(geometry.direction, direction);
+    assert.ok(geometry.atEnd && (direction==='rtl' ? geometry.caret<=geometry.left+1 : geometry.caret>=geometry.right-1),
+      `empty ${direction} bullet caret belongs on the text side: ${JSON.stringify(geometry)}`);
+    await rpc('Input.insertText', {text:letter});
+    assert.ok(await evaluate(`window.test.s.editorView().state.doc.toString().endsWith(${JSON.stringify(`- ${letter}`)})`), 'typing continues after the list marker');
+    await evaluate(`(async()=>{
+      window.test.s.editorView().contentDOM.blur();
+      await new Promise(resolve=>setTimeout(resolve,150));
+      await window.test.s.openNote('Audit.md');
+      await window.test.s.closeTab(${JSON.stringify(file)});
+    })()`);
+  }
+}
+
 async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
   const examples = [
     ['We decided to stay home.', 'تصمیم گرفتیم در خانه بمانیم.'],
@@ -320,5 +365,6 @@ export async function checkEditorModes({ evaluate, rpc, until, vault, scratch })
 
   await rpc('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false });
   await evaluate(`(async()=>{const {s}=window.test;s.setWorkspaceLayout('editor');s.setPrefs('editorMode','live');await s.openNote('Audit.md');for(const tab of [...s.state.tabs])if(!${JSON.stringify(initialTabs)}.includes(tab))await s.closeTab(tab)})()`);
+  await checkEmptyBulletCursor({ evaluate, rpc, until, vault });
   console.log('Editor modes: image captions, spaced paths, exports and rename, formatted reading, paginated preview scrolling');
 }

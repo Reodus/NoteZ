@@ -91,6 +91,17 @@ class BulletWidget extends WidgetType {
     s.textContent = this.text;
     return s;
   }
+  coordsAt(dom: HTMLElement, pos: number) {
+    if (this.numbered) return null;
+    const row = dom.closest(".cm-line");
+    if (!row) return null;
+    const { left, right, top, bottom } = dom.getBoundingClientRect();
+    // At an empty item the marker supplies the caret geometry. Its logical
+    // edges follow the item direction, including when it differs from the UI.
+    const rtl = getComputedStyle(row).direction === "rtl";
+    const x = (pos > 0) === rtl ? left : right;
+    return { left: x, right: x, top, bottom };
+  }
 }
 
 class CheckboxWidget extends WidgetType {
