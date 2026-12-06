@@ -148,3 +148,18 @@ gaps and require a disposable vault. On Linux the audit runs through
 | B15 | Move the cursor off a chart while in Source. The complete fence stays visible. | Audit B15 Source and Read only toggles |
 | B16 | Change the UI theme with a diagram open. Its SVG is rendered for the new theme. | Audit B16 renderer theme change; Mermaid-specific appearance manual |
 | Direction control | Select several items and set a direction. The exact directives persist and Auto removes them. | Audit multi-selection save and portable Markdown; toolbar, context menu and Undo manual |
+
+Linux verification passed TypeScript, Vite, `test:dir`, `test:comments`,
+`test:stability`, `test:asm`, and the focused Electron audit. The complete
+Electron suite passed in English and Persian using disposable vaults and
+headless Chromium. The reading suite passed at 1280 and 900 pixels, covering
+220 wheel steps and eight click/type/undo cases. The Rust suite reported 115
+passed and five ignored. Windows and macOS results remain pending CI.
+
+Before merging future changes to asynchronous writes, cover the captured
+destination and a late response. For Markdown syntax or direction, cover
+Live and the affected export using a shared fixture. Require the relevant
+checks for changes that can lose data, write to the wrong destination, or
+regress supported exports. Manual cases in the table require separate
+verification, including failure during rollback and inspection of markers
+across export formats.
