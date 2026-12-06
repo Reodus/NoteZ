@@ -237,7 +237,7 @@ try {
   assert.deepEqual(await evaluate('window.testErrors'),[]);assert.equal(exceptions.length,0,JSON.stringify(exceptions));assert.deepEqual(layoutWarnings,[],'editor geometry must stabilize');
   console.log('Reading artifacts: '+scratch);
  } else if (process.argv.includes('--audit')) {
-  await checkAudit({evaluate,until,vault,scratch});
+  await checkAudit({evaluate,rpc,until,vault,scratch});
   assert.deepEqual(await evaluate('window.testErrors'), []);
   assert.deepEqual(exceptions, []);
   console.log('Interface and Markdown audit regression cases passed.');
@@ -248,7 +248,7 @@ try {
  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop workspace width');
  await checkContentStability({evaluate,until,vault,scratch});
- await checkAudit({evaluate,until,vault,scratch});
+ await checkAudit({evaluate,rpc,until,vault,scratch});
  await checkWorkspace({evaluate,rpc,until,vault,scratch,reload:async()=>{
   await rpc('Page.reload');await waitForEditor();await initializeTests();
  }});
