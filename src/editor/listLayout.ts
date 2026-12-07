@@ -20,6 +20,12 @@ const prose = (node: Node) => node.name === "Paragraph" || node.name === "Task" 
   /^(?:ATX|Setext)Heading/.test(node.name);
 const directivePattern = /^[ \t]+<!--notez:list-dir=(rtl|ltr)-->/;
 
+/** CommonMark accepts a bare marker as an empty item. While editing, leave
+ * that marker as text until it has a separator or actual list content. */
+export function isPendingListMarker(state: EditorState, marker: Node): boolean {
+  return !state.readOnly && marker.to === state.doc.lineAt(marker.from).to && !marker.nextSibling;
+}
+
 /** Leave a leading item directive outside the paragraph's parsed text.
  * Otherwise CommonMark treats a leading comment and its trailing prose as an HTML block. */
 export const listDirectionSyntax: MarkdownConfig = {
@@ -48,13 +54,13 @@ function itemDirection(doc: Text, item: Node): ListDirection | null {
   return /\p{L}/u.test(text) ? (rtlLine(text) ? "rtl" : "ltr") : null;
 }
 
-const cache = new WeakMap<Text, { tree: ReturnType<typeof syntaxTree>; lines: Map<number, ListLine> }>();
+const cache = new WeakMap<Text, { tree: ReturnType<typeof syntaxTree>; readOnly: boolean; lines: Map<number, ListLine> }>();
 
 export function listLines(state: EditorState): ReadonlyMap<number, ListLine> {
   const { doc } = state;
   const tree = syntaxTree(state);
   const cached = cache.get(doc);
-  if (cached?.tree === tree) return cached.lines;
+  if (cached?.tree === tree && cached.readOnly === state.readOnly) return cached.lines;
   const lines = new Map<number, ListLine>();
   let base: ListDirection | undefined;
   const baseDirection = () => {
@@ -75,13 +81,15 @@ export function listLines(state: EditorState): ReadonlyMap<number, ListLine> {
       for (const item of items) {
         const marker = item.getChild("ListMark");
         if (!marker) continue;
+        const ordinal = number;
+        if (number !== null) number++;
+        if (isPendingListMarker(state, marker)) continue;
         const taskMarker = item.getChild("Task")?.getChild("TaskMarker") ?? null;
         const first = doc.lineAt(marker.from);
         const markEnd = taskMarker?.to ?? marker.to;
         const match = directivePattern.exec(doc.sliceString(markEnd, first.to));
         const directive = match ? { from: markEnd, to: markEnd + match[0].length, direction: match[1] as ListDirection } : null;
-        const layout = { marker, taskMarker, number, directive };
-        if (number !== null) number++;
+        const layout = { marker, taskMarker, number: ordinal, directive };
         const direction = directive?.direction ?? explicitDirAt(doc, first.number) ?? itemDirection(doc, item) ?? baseDirection();
         lines.set(first.number, { direction, item: layout });
         for (let block = marker.nextSibling; block; block = block.nextSibling) {
@@ -95,7 +103,7 @@ export function listLines(state: EditorState): ReadonlyMap<number, ListLine> {
       }
     },
   });
-  cache.set(doc, { tree, lines });
+  cache.set(doc, { tree, readOnly: state.readOnly, lines });
   return lines;
 }
 

@@ -9,7 +9,7 @@ import { fileSrc } from "../core/native";
 import { coverField } from "./cover";
 import { blockAttr, setBlockAttr } from "./format";
 import { markdownDivs } from "./dirrules";
-import { listLines } from "./listLayout";
+import { isPendingListMarker, listLines } from "./listLayout";
 import { frontmatterRange } from "../core/frontmatter";
 import { markdownRanges } from "./markdownComments";
 import { parseAttrs } from "./dirrules";
@@ -1076,7 +1076,7 @@ function build(view: EditorView): DecorationSet {
           case "QuoteMark":
           case "ListMark":
           case "TaskMarker":
-            reveal = onMark(node.from, node.to + (doc.sliceString(node.to, node.to + 1) === " " ? 1 : 0));
+            reveal = onMark(node.from, node.to + (/[ \t]/.test(doc.sliceString(node.to, node.to + 1)) ? 1 : 0));
             break;
           case "URL":
             reveal = false;
@@ -1123,11 +1123,12 @@ function build(view: EditorView): DecorationSet {
             add(node.from, node.to, Decoration.replace({ widget: new RuleWidget() }));
             return;
           case "ListMark": {
+            if (isPendingListMarker(state, node.node)) return;
             const item = node.node.parent;
             const list = item?.parent?.name;
             const task = item?.getChild("Task");
             let end = node.to;
-            if (doc.sliceString(end, end + 1) === " ") end++;
+            if (/[ \t]/.test(doc.sliceString(end, end + 1))) end++;
             const layout = lists.get(doc.lineAt(node.from).number)?.item;
             if (layout && layout.number !== null) {
               const suffix = doc.sliceString(node.to - 1, node.to);

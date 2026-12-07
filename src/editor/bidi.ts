@@ -229,7 +229,7 @@ const autoDirPlugin = ViewPlugin.fromClass(
       this.decos = build(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || u.startState.tabSize !== u.state.tabSize ||
+      if (u.docChanged || u.viewportChanged || u.startState.tabSize !== u.state.tabSize || u.startState.readOnly !== u.state.readOnly ||
           syntaxTree(u.startState) !== syntaxTree(u.state)) this.decos = build(u.view);
     }
   },
