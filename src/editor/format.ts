@@ -3,7 +3,8 @@
 // files get native Typst markup.
 import { beginVisualEdit, formattingEdit, visualEditTargets } from "./live/editing";
 import { editLiveLink } from "./live/linkEditing";
-import { editTechnicalBlock, renderFormula } from "./live/technicalEditor";
+import { editTechnicalBlock } from "./live/technicalEditor";
+import { composeFormula } from "./live/formula";
 import { ChangeSet, EditorSelection, EditorState, Line, SelectionRange } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
@@ -23,7 +24,7 @@ import { markdownDivs, parseAttrs } from "./dirrules";
 
 import { t } from "../core/i18n";
 import { renumberChanges } from "./footnotes";
-import { footnoteComposer } from "./footnoteComposer";
+import { inlineComposer } from "./inlineComposer";
 export function formatAttrs(a: Attrs): string {
   return Object.entries(a)
     .map(([k, v]) => (v === "" ? k : /[\s"{}]/.test(v) ? `${k}="${v.replace(/"/g, "")}"` : `${k}=${v}`))
@@ -570,13 +571,15 @@ export function insertMath(view: EditorView, display: boolean) {
     const range = display ? blockInsertion(view.state) : view.state.selection.main;
     const edit = beginVisualEdit(view, range);
     const initial = display ? "\\frac{a}{b}" : view.state.sliceDoc(range.from, range.to) || "x";
-    void editTechnicalBlock(t("Edit formula"), initial, {
-      multiline: display,
-      preview: code => renderFormula(code, display, true),
-    }).then(code => {
-      if (!code?.trim()) { edit.cancel(); return; }
-      if ("padding" in range) edit.commit(`${range.padding}$$\n${code}\n$$\n`);
-      else edit.commit(`$${code}$`);
+    composeFormula(view, {
+      anchor: view.state.selection.main.head,
+      initial,
+      display,
+      cancel: edit.cancel,
+      commit: code => {
+        if ("padding" in range) edit.commit(`${range.padding}$$\n${code}\n$$\n`);
+        else edit.commit(`$${code}$`);
+      },
     });
     return;
   }
@@ -599,18 +602,25 @@ export function insertFootnote(view: EditorView, command?: { from: number; to: n
   const pos = view.state.selection.main.to;
   const target = command ?? { from: pos, to: pos };
   const typst = isTypst();
-  view.plugin(footnoteComposer)?.open(target.from, (body) => {
-    if (typst) {
-      const insert = `#footnote[${body}]`;
-      view.dispatch({
-        changes: { ...target, insert },
-        selection: { anchor: target.from + insert.length },
-        annotations: isolateHistory.of("full"),
-        userEvent: "input.footnote",
-      });
-    } else {
-      insertMarkdownFootnote(view, target, body);
-    }
+  view.plugin(inlineComposer)?.open({
+    anchor: target.from,
+    kind: "footnote",
+    title: t("Footnote"),
+    placeholder: t("Footnote text"),
+    multiline: true,
+    commit: body => {
+      if (typst) {
+        const insert = `#footnote[${body}]`;
+        view.dispatch({
+          changes: { ...target, insert },
+          selection: { anchor: target.from + insert.length },
+          annotations: isolateHistory.of("full"),
+          userEvent: "input.footnote",
+        });
+      } else {
+        insertMarkdownFootnote(view, target, body);
+      }
+    },
   });
 }
 

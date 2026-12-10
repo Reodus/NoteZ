@@ -156,11 +156,15 @@ export async function checkLiveLayout({evaluate, until, rpc, scratch}) {
     await until(() => evaluate("!document.querySelector('.context-menu') && document.activeElement?.classList.contains('nz-image-options')"), 'Escape restores focus to image options');
   }
   await rpc('Emulation.setDeviceMetricsOverride', {...viewport,deviceScaleFactor:1,mobile:false});
+  await until(() => evaluate(`innerWidth===${viewport.width} && innerHeight===${viewport.height}`), 'original viewport restored');
   await evaluate(`(async()=>{const {s}=window.test;await s.closeTab('LiveLayout.md');await s.openNote('Audit.md')})()`);
 }
 
-export async function checkLiveControls({evaluate, until, rpc}) {
-  const source = 'Intro **bold** text and [label](https://example.org).\n\n::: {dir=rtl}\nفارسی\n\n::: {align=center}\nداخل\n:::\n\n:::\n\n![[pixel.png|80]]\n\n$$x^2$$\n';
+export async function checkLiveControls({evaluate, until, rpc, scratch}) {
+  const viewport=await evaluate('({width:innerWidth,height:innerHeight})');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
+  await until(() => evaluate('innerWidth===1280 && innerHeight===850'), 'full-width editor fixture');
+  const source = 'Intro **bold** text and [label](https://example.org).\n\n::: {dir=rtl}\nفارسی\n\n::: {align=center}\nداخل\n:::\n\n:::\n\n![[pixel.png|80]]\n\n$$x^2$$\n\nInline $a+b$ remains editable.\n';
   const run = code => evaluate(`(async()=>{const {s,ipc}=window.test;${code}})()`);
   const content = () => run('return s.editorView().state.doc.toString()');
   const key = async (key, code, virtual, modifiers = 0) => {
@@ -219,14 +223,72 @@ export async function checkLiveControls({evaluate, until, rpc}) {
   await imageAction('Show source');
   await until(() => run("return s.prefs.editorMode==='source' && s.editorView().state.doc.lineAt(s.editorView().state.selection.main.head).text.startsWith('![[pixel.png')"), 'open Source at the same image');
   await run("s.setPrefs('editorMode','live')");
-  await click('.cm-nz-lp-math button', 'Edit formula');
-  await until(() => run("return !!document.querySelector('.nz-technical-dialog[open]')"), 'formula editor opens');
-  await run(`const field=document.querySelector('.nz-technical-dialog input');
-    field.value='y^3'; field.dispatchEvent(new Event('input',{bubbles:true}));
-    document.querySelector('.nz-technical-dialog button[type=submit]').click()`);
+  const formula = '.cm-nz-lp-math.display.nz-editable-formula';
+  const composer = '.nz-formula-compose';
+  const openFormula = async () => {
+    const point = await run(`
+      const target=document.querySelector(${JSON.stringify(formula)});
+      target.scrollIntoView({block:'center'});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const bounds=target.getBoundingClientRect();
+      const x=bounds.left+bounds.width/2,y=bounds.top+bounds.height/2;
+      const hit=document.elementFromPoint(x,y);
+      return {x,y,hit:!!hit?.closest(${JSON.stringify(formula)}),element:hit?.outerHTML?.slice(0,250),bounds:bounds.toJSON()};
+    `);
+    const {x,y,hit}=point;
+    if (!hit) {
+      const failed=await rpc('Page.captureScreenshot',{format:'png'});
+      writeFileSync(path.join(scratch,'formula-click-failure.png'),Buffer.from(failed.data,'base64'));
+    }
+    assert.ok(hit,`click reaches the formula: ${JSON.stringify(point)}`);
+    for (const type of ['mousePressed','mouseReleased']) {
+      await rpc('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1});
+    }
+    try {
+      await until(() => run(`return document.activeElement===document.querySelector('${composer} textarea')`), 'clicking the formula focuses the inline draft', 4000);
+    } catch (error) {
+      console.log(await run(`const view=s.editorView(),target=document.querySelector('${formula}'); const pos=view.posAtDOM(target);
+        return {pos,source:view.state.sliceDoc(pos,pos+12),editor:document.querySelector('${composer}')?.outerHTML,active:document.activeElement?.className,rect:target.getBoundingClientRect().toJSON()}`));
+      throw error;
+    }
+  };
+  await openFormula();
+  assert.ok(await run(`
+    const target=document.querySelector('${formula}');
+    const editor=document.querySelector('${composer}');
+    const anchor=target.getBoundingClientRect(), box=editor.getBoundingClientRect();
+    const pane=s.editorView().scrollDOM.getBoundingClientRect();
+    return !target.querySelector('button')&&!document.querySelector('dialog[open]')&&
+      box.width<=400&&box.height<200&&box.left>=pane.left&&box.right<=pane.right&&
+      Math.min(Math.abs(box.top-anchor.bottom),Math.abs(anchor.top-box.bottom))<=8;
+  `), 'formula uses a compact editor beside the formula, without an overlay or a separate edit button');
+  const language=await evaluate('document.documentElement.lang');
+  const screenshot=await rpc('Page.captureScreenshot',{format:'png'});
+  writeFileSync(path.join(scratch,`formula-composer-${language}.png`),Buffer.from(screenshot.data,'base64'));
+  const setFormula = value => run(`
+    const field=document.querySelector('${composer} textarea');
+    field.value=${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+  `);
+  await setFormula(String.raw`\notarealcommand`);
+  await until(() => run("return !!document.querySelector('.nz-composer-error')?.textContent"), 'invalid LaTeX has an inline diagnostic');
+  assert.equal(await run("return document.querySelector('.nz-formula-compose button').disabled"),true);
+  await setFormula('y^3');
+  await until(() => run(`return document.querySelector('${formula} .katex-html')?.textContent==='y3'`), 'the edited formula previews in place');
+  assert.equal(await content(),source,'previewing a draft does not edit the Markdown');
+  await key('Escape','Escape',27);
+  await until(() => run(`return !document.querySelector('${composer}')&&document.querySelector('${formula} .katex-html')?.textContent==='x2'`), 'Escape restores both the draft and the preview');
+  await openFormula();
+  await setFormula('y^3');
+  await until(() => run("return !document.querySelector('.nz-formula-compose button').disabled"), 'valid formula is ready to save');
+  await key('Enter','Enter',13);
   await until(async () => await content() === source.replace('$$x^2$$', () => '$$y^3$$'), 'formula edits its Markdown range');
+  await run("document.querySelector('.cm-nz-lp-math:not(.display)').focus()");
+  await key('Enter','Enter',13);
+  await until(() => run("return document.activeElement===document.querySelector('.nz-formula-compose textarea')"), 'keyboard opens the inline formula');
+  await key('Escape','Escape',27);
   await run("s.setPrefs('editorMode','read')");
-  assert.equal(await run("return document.querySelectorAll('.cm-nz-lp-math button,.nz-image-options').length"), 0, 'read only has no image or formula editing controls');
+  assert.equal(await run("return document.querySelectorAll('.nz-editable-formula,.nz-image-options').length"), 0, 'read only has no image or formula editing controls');
   assert.equal(await run("return document.querySelector('.cm-nz-lp-image img')?.tabIndex"), 0, 'read only keeps keyboard zoom');
   await run("s.setPrefs('editorMode','live')");
   const drafts = await run(`
@@ -261,5 +323,36 @@ export async function checkLiveControls({evaluate, until, rpc}) {
     editor.querySelector('button[type=submit]').click();
   `);
   await until(async () => await content() === chart.replace('title: Before', 'title: After'), 'only the edited chart field changes');
-  await run("await s.closeTab('VisualChart.md');await s.closeTab('Visual.md');s.setPrefs('editorMode','live');s.setWorkspaceLayout('split');await s.openNote('Audit.md')");
+  const equations = 'Equations\n\n$$\na=b\n$$\n\n```math\nx=y\n```\n';
+  await run(`await ipc.write('VisualEquations.md',${JSON.stringify(equations)});await s.openNote('VisualEquations.md')`);
+  await run("document.querySelector('.cm-nz-lp-mathblock.nz-editable-formula').click()");
+  await until(() => run("return document.activeElement===document.querySelector('.nz-formula-compose textarea')"), 'multiline display formula editor');
+  await setFormula('a=b\nc=d');
+  await until(() => run("return !document.querySelector('.nz-formula-compose button').disabled"), 'multiline draft validated');
+  await key('Enter','Enter',13);
+  const multiline = equations.replace('a=b','a=b\nc=d');
+  assert.equal(await content(),multiline,'display math keeps its multiline delimiters');
+
+  await run("document.querySelector('.cm-nz-block-preview.nz-editable-formula').click()");
+  await until(() => run("return document.activeElement===document.querySelector('.nz-formula-compose textarea')"), 'math fence uses the same small editor');
+  await setFormula('x=z');
+  await until(() => run("return !document.querySelector('.nz-formula-compose button').disabled"), 'math fence draft validated');
+  await run("document.querySelector('.nz-formula-compose button').click()");
+  const fenced = multiline.replace('x=y','x=z');
+  assert.equal(await content(),fenced,'editing the math fence changes only its body');
+
+  await run(`
+    const {insertMath}=await import('/src/editor/format.ts');
+    const view=s.editorView();
+    view.dispatch({selection:{anchor:view.state.doc.length},scrollIntoView:true});
+    insertMath(view,false);
+  `);
+  await until(() => run("return document.activeElement===document.querySelector('.nz-formula-compose textarea')"), 'inserting an inline formula opens a local draft');
+  assert.equal(await content(),fenced,'opening the insertion draft does not insert placeholder markup');
+  await setFormula('k+1');
+  await until(() => run("return !document.querySelector('.nz-formula-compose button').disabled"), 'new formula draft validated');
+  await key('Enter','Enter',13);
+  assert.equal(await content(),fenced+'$k+1$');
+  await run("await s.closeTab('VisualEquations.md');await s.closeTab('VisualChart.md');await s.closeTab('Visual.md');s.setPrefs('editorMode','live');s.setWorkspaceLayout('split');await s.openNote('Audit.md')");
+  await rpc('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false});
 }

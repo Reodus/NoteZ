@@ -241,12 +241,16 @@ try {
   assert.deepEqual(exceptions, []);
   console.log('Live layout screenshots: '+scratch);
  } else if (process.argv.includes('--live-controls')) {
-  await checkLiveControls({evaluate,until,rpc});
+  await checkLiveControls({evaluate,until,rpc,scratch});
   assert.deepEqual(exceptions, []);
  } else if(readingOnly){
   await checkReading({evaluate,rpc,sleep,until,scratch,vault,original:readingText});
   assert.deepEqual(await evaluate('window.testErrors'),[]);assert.equal(exceptions.length,0,JSON.stringify(exceptions));assert.deepEqual(layoutWarnings,[],'editor geometry must stabilize');
   console.log('Reading artifacts: '+scratch);
+ } else if (process.argv.includes('--footnotes')) {
+  await checkFootnoteComposer({evaluate,rpc,until,sleep,scratch});
+  assert.deepEqual(exceptions, []);
+  console.log('Footnote screenshots: '+scratch);
  } else if (process.argv.includes('--audit')) {
   await checkAudit({evaluate,rpc,until,vault,scratch});
   assert.deepEqual(await evaluate('window.testErrors'), []);
@@ -264,7 +268,7 @@ try {
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop workspace width');
  await checkLiveNumbering({evaluate,until,rpc});
  await checkLiveLayout({evaluate,until,rpc,scratch});
- await checkLiveControls({evaluate,until,rpc});
+ await checkLiveControls({evaluate,until,rpc,scratch});
  await checkContentStability({evaluate,until,vault,scratch});
  await checkAudit({evaluate,rpc,until,vault,scratch});
  await checkWorkspace({evaluate,rpc,until,vault,scratch,reload:async()=>{
@@ -279,7 +283,7 @@ try {
  assert.deepEqual(layoutWarnings,[],'Source and Live scroll restores must stabilize');
  await checkDocumentThemes({evaluate,rpc,until,vault});
  await checkTableColumns({evaluate,rpc,until,sleep});
- await checkFootnoteComposer({evaluate,rpc,until,sleep});
+ await checkFootnoteComposer({evaluate,rpc,until,sleep,scratch});
  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop width for sidebar resizing');
  await checkDragMotion({evaluate,rpc,until,sleep,vault});

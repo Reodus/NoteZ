@@ -1,6 +1,8 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import assert from 'node:assert/strict';
 
-export async function checkFootnoteComposer({ evaluate, rpc, until, sleep }) {
+export async function checkFootnoteComposer({ evaluate, rpc, until, sleep, scratch }) {
   const markdown = '# Footnotes\n\n'
     + Array.from({ length: 45 }, (_, i) => `Paragraph ${i}: ${i === 14 ? 'Target phrase فارسی' : 'English و فارسی'} in this note.\n\n`).join('')
     + 'Existing reference[^7].\n\n[^7]: Existing note.\n';
@@ -92,7 +94,8 @@ export async function checkFootnoteComposer({ evaluate, rpc, until, sleep }) {
       const pending = await content();
       assert.equal(pending, method === 'slash' ? markdown.replace('Target phrase', 'Target phrase /footnote') : markdown);
       await assertInViewport();
-      assert.equal(await evaluate("document.querySelectorAll('.nz-footnote-compose button').length"), 0);
+      assert.equal(await evaluate("document.querySelectorAll('.nz-footnote-compose button').length"), 1);
+      assert.equal(await evaluate("document.querySelector('.nz-footnote-compose button').disabled"), true);
       await key('Enter', 'Enter', 13);
       assert.equal(await composerClosed(), false, 'an empty draft stays open');
       await enterBody();
@@ -135,6 +138,20 @@ export async function checkFootnoteComposer({ evaluate, rpc, until, sleep }) {
     }
     assert.equal(await content(), markdown);
   }
+
+  await evaluate(`(()=>{const v=${editor};const pos=v.state.doc.toString().indexOf('Existing reference');v.dispatch({selection:{anchor:pos},scrollIntoView:true})})()`);
+  await until(() => evaluate("!!document.querySelector('.cm-nz-lp-fn:not(.def)[role=button]')"), 'existing footnote reference is visible');
+  await evaluate("document.querySelector('.cm-nz-lp-fn:not(.def)[role=button]').click()");
+  await until(() => evaluate(`document.activeElement===${draft}`), 'clicking a footnote opens its local editor');
+  await assertInViewport();
+  assert.equal(await evaluate(`${draft}.value`), 'Existing note.');
+  assert.equal(await evaluate("!!document.querySelector('dialog[open]')"),false);
+  const screenshot = await rpc('Page.captureScreenshot', {format:'png'});
+  writeFileSync(path.join(scratch, 'footnote-composer.png'), Buffer.from(screenshot.data,'base64'));
+  await evaluate(`(()=>{const input=${draft};input.value='Updated note.';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.nz-footnote-compose button').click()})()`);
+  assert.equal(await content(), markdown.replace('Existing note.','Updated note.'));
+  await undo();
+  assert.equal(await content(), markdown);
 
   await rpc('Emulation.setDeviceMetricsOverride', { width: 620, height: 850, deviceScaleFactor: 1, mobile: false });
   await evaluate("window.test.s.openNote('Footnotes.typ')");

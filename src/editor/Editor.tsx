@@ -11,7 +11,7 @@ import { spacedImages } from "./imageSyntax";
 import { tableBoundaries } from "./tableSyntax";
 import { listDirectionSyntax } from "./listLayout";
 import { footnoteDefinitions } from "./footnotes";
-import { footnoteComposer } from "./footnoteComposer";
+import { inlineComposer } from "./inlineComposer";
 import { languages } from "@codemirror/language-data";
 import { codeLanguage } from "./asm";
 import { bracketMatching, indentOnInput, indentUnit, syntaxTree } from "@codemirror/language";
@@ -331,7 +331,7 @@ export default function Editor() {
       EditorView.contentAttributes.of(read ? { tabindex: "0", "aria-readonly": "true" } : {}),
       read ? EditorView.editorAttributes.of({ class: "cm-nz-read" }) : [
         dropCursor(), highlightActiveLine(), highlightSelectionMatches(), rectangularSelection(), crosshairCursor(),
-        indentOnInput(), mathAutoPair, Prec.high(delimiterBackspace), footnoteComposer,
+        indentOnInput(), mathAutoPair, Prec.high(delimiterBackspace), inlineComposer,
         autocompletion({ override: [wikilinkCompletion, blockRefCompletion, slashCompletion, ...COMPLETION_SOURCES], icons: false, addToOptions: [slashIconRender], maxRenderedOptions: 80 }),
         slashKeymap, slashGhost, Prec.high(formattingKeymap()), tableKeys, skipTableCaret,
         pointerHold, attachmentDrop, richPaste, trailingLine(typst),

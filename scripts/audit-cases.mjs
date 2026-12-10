@@ -310,8 +310,9 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
   }
   await ui(`s.setDialog(null); await s.openNote('Audit.md');`);
 
+  // Keep both embeds inside the editor viewport as the test vault grows.
   await ui(`
-    await ipc.write('Audit-views.base',${JSON.stringify('views:\n  - {type: table, name: Alpha}\n  - {type: list, name: Beta}\n  - {type: cards, name: Gamma}\n')});
+    await ipc.write('Audit-views.base',${JSON.stringify('views:\n  - {type: table, name: Alpha, limit: 3}\n  - {type: list, name: Beta, limit: 3}\n  - {type: cards, name: Gamma, limit: 3}\n')});
     await ipc.write('Audit-views.md',${JSON.stringify('# Views\n\n![[Audit-views.base#Alpha]]\n\n![[Audit-views.base#Beta]]\n')});
     await s.refreshTree(); await s.openNote('Audit-views.md');
   `);

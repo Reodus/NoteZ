@@ -1,11 +1,5 @@
 import { parseDocument, isMap } from "yaml";
 import { t } from "../../core/i18n";
-import { loadKatex } from "../previewInlineHtml";
-
-export async function renderFormula(tex: string, display: boolean, reportErrors = false) {
-  const katex = await loadKatex();
-  return katex.renderToString(tex, { displayMode: display, throwOnError: reportErrors, output: "html" });
-}
 
 function label(field: HTMLElement, name: string) {
   const wrapper = document.createElement("label");

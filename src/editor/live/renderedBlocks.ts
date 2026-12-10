@@ -13,7 +13,8 @@ import { TableWidget } from "../tables";
 import { canRender, darkFacet, previewsEnabled, renderBlock } from "../widgets";
 import { action, beginVisualEdit, showSource } from "./editing";
 import { UnclosedFormattingBlock } from "./formattingBlocks";
-import { editTechnicalBlock, renderFormula } from "./technicalEditor";
+import { editTechnicalBlock } from "./technicalEditor";
+import { composeFormula, renderFormula } from "./formula";
 
 export class Formula extends WidgetType {
   constructor(readonly tex: string, readonly source: string, readonly display: boolean, readonly read: boolean, readonly block = false) { super(); }
@@ -27,24 +28,57 @@ export class Formula extends WidgetType {
     const math = document.createElement("span");
     math.textContent = this.tex;
     wrap.append(math);
-    void renderFormula(this.tex, this.display).then(html => { math.innerHTML = html; }).catch(() => {});
-    if (!this.read) wrap.append(action(t("Edit formula"), async () => {
+    const original = renderFormula(this.tex, this.display);
+    let draft = 0;
+    const paint = (html: string) => {
+      math.innerHTML = html;
+      if (wrap.isConnected) view.requestMeasure();
+    };
+    void original.then(html => { if (!draft) paint(html); }).catch(() => {});
+    if (!this.read) formulaTrigger(wrap, () => {
       const from = view.posAtDOM(wrap);
       if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return;
       const target = beginVisualEdit(view, { from, to: from + this.source.length });
-      const next = await editTechnicalBlock(t("Edit formula"), this.tex, {
-        multiline: this.block,
-        preview: code => renderFormula(code, this.display, true),
+      const current = ++draft;
+      const restore = () => {
+        void original.then(html => { if (draft === current && wrap.isConnected) paint(html); }).catch(() => {});
+      };
+      composeFormula(view, {
+        anchor: wrap,
+        initial: this.tex,
+        display: this.display,
+        showPreview: paint,
+        cancel: () => { target.cancel(); restore(); },
+        commit: next => {
+          if (next === this.tex) target.cancel();
+          else {
+            const marker = this.display ? "$$" : "$";
+            target.commit(this.block || next.includes("\n") ? `$$\n${next}\n$$` : `${marker}${next}${marker}`);
+          }
+          restore();
+        },
       });
-      if (next === null) target.cancel();
-      else if (next === this.tex) target.cancel();
-      else {
-        const marker = this.display ? "$$" : "$";
-        target.commit(this.block ? `$$\n${next}\n$$` : `${marker}${next}${marker}`);
-      }
-    }));
+    });
     return wrap;
   }
+}
+
+function formulaTrigger(element: HTMLElement, open: () => void) {
+  element.classList.add("nz-editable-formula");
+  element.tabIndex = 0;
+  element.setAttribute("role", "button");
+  element.setAttribute("aria-haspopup", "dialog");
+  element.setAttribute("aria-label", t("Edit formula"));
+  element.addEventListener("mousedown", event => {
+    if (event.button === 0) event.preventDefault();
+  });
+  element.addEventListener("click", open);
+  element.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    open();
+  });
 }
 
 type Fence = { language: string; code: string; source: string; bodyStart: number; bodyEnd: number; empty: boolean; open: string; closed: boolean };
@@ -62,6 +96,7 @@ class CodeBlock extends WidgetType {
   toDOM(view: EditorView) {
     const { language, code, source, bodyStart, bodyEnd, empty, open, closed } = this.fence;
     const data = language === "base" || language === "query";
+    const formula = this.draw && ["math", "latex", "tex"].includes(language);
     const outer = document.createElement("div");
     outer.className = this.draw ? "cm-nz-block-outer" : "nz-live-code-header";
     const card = document.createElement("div");
@@ -99,7 +134,46 @@ class CodeBlock extends WidgetType {
       return source.slice(0, bodyStart) + (empty ? "\n" : "") + next + source.slice(bodyEnd);
     };
 
-    if (!this.read) {
+    const paint = (html: string) => {
+      body.classList.remove("cm-nz-block-error");
+      body.innerHTML = html;
+      if (outer.isConnected) view.requestMeasure();
+    };
+    const paintError = (error: unknown) => {
+      body.classList.add("cm-nz-block-error");
+      body.textContent = String(error);
+      if (outer.isConnected) view.requestMeasure();
+    };
+    let formulaDraft = 0;
+    if (formula && !this.read) {
+      const original = () => renderBlock(language, code, this.dark);
+      formulaTrigger(card, () => {
+        const edit = target();
+        if (!edit) return;
+        const current = ++formulaDraft;
+        const restore = () => {
+          const stillCurrent = () => formulaDraft === current && body.isConnected;
+          void original().then(html => {
+            if (stillCurrent()) paint(html);
+          }, error => {
+            if (stillCurrent()) paintError(error);
+          });
+        };
+        composeFormula(view, {
+          anchor: card,
+          initial: code,
+          display: true,
+          preview: value => renderBlock(language, value, this.dark),
+          showPreview: paint,
+          cancel: () => { edit.cancel(); restore(); },
+          commit: next => {
+            if (next === code) edit.cancel();
+            else edit.commit(replaceCode(next));
+            restore();
+          },
+        });
+      });
+    } else if (!this.read) {
       const host = state.active;
       header.append(action(t("Edit block"), async () => {
         const edit = target();
@@ -137,13 +211,9 @@ class CodeBlock extends WidgetType {
     } else {
       body.textContent = t("Rendering…");
       void renderBlock(language, code, this.dark).then(html => {
-        if (this.destroyed) return;
-        body.innerHTML = html;
-        if (outer.isConnected) view.requestMeasure();
-      }).catch(error => {
-        if (this.destroyed) return;
-        body.classList.add("cm-nz-block-error");
-        body.textContent = String(error);
+        if (!this.destroyed && !formulaDraft) paint(html);
+      }, error => {
+        if (!this.destroyed && !formulaDraft) paintError(error);
       });
     }
     return outer;

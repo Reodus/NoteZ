@@ -1,6 +1,7 @@
 import { EditorView, WidgetType } from "@codemirror/view";
 import { askText } from "../../ui/primitives";
 import { t } from "../../core/i18n";
+import { inlineComposer } from "../inlineComposer";
 import { footnoteDefinitionRange, footnoteText } from "../footnotes";
 import { editTechnicalBlock } from "./technicalEditor";
 import { action, beginVisualEdit, openPreviewLink } from "./editing";
@@ -73,22 +74,35 @@ export class FootnoteControl extends WidgetType {
       marker.tabIndex = 0;
       marker.setAttribute("role", "button");
       marker.title = t("Edit footnote");
-      const open = async () => {
+      const open = () => {
+        const composer = view.plugin(inlineComposer);
+        if (!composer) return;
         const doc = view.state.doc;
         const range = footnoteDefinitionRange(doc, this.label);
         const edit = beginVisualEdit(view, range ?? { from: doc.length, to: doc.length });
         const initial = footnoteText(doc, this.label);
-        const value = await editTechnicalBlock(t("Edit footnote"), initial ?? "", { direction: "auto" });
-        if (value === null || value === initial || !value.trim()) { edit.cancel(); return; }
-        const [first, ...continuation] = value.trim().split("\n");
-        const definition = [`[^${this.label}]: ${first}`, ...continuation.map(line => line ? "    " + line : "")].join("\n");
-        edit.commit(range ? definition : `\n\n${definition}\n`);
+        composer.open({
+          anchor: marker,
+          kind: "footnote",
+          title: t("Edit footnote"),
+          placeholder: t("Footnote text"),
+          initial: initial ?? "",
+          multiline: true,
+          cancel: edit.cancel,
+          commit: value => {
+            if (value === initial) { edit.cancel(); return; }
+            const [first, ...continuation] = value.split("\n");
+            const definition = [`[^${this.label}]: ${first}`, ...continuation.map(line => line ? "    " + line : "")].join("\n");
+            edit.commit(range ? definition : `\n\n${definition}\n`);
+          },
+        });
       };
-      marker.addEventListener("click", () => void open());
+      marker.addEventListener("mousedown", event => event.preventDefault());
+      marker.addEventListener("click", open);
       marker.addEventListener("keydown", event => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        void open();
+        open();
       });
     }
     return marker;
