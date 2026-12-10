@@ -3,16 +3,16 @@ import { markdownImages } from "./imageSyntax";
 // Tables plugin): a Markdown table always stays a rendered table; each cell
 // is edited in place and writes straight back to the Markdown source.
 //
-// - Click a cell to edit it (its Markdown source appears while editing).
+// - Click a cell to edit its formatted text.
 // - Tab / Shift+Tab: next / previous cell (Tab on the last cell adds a row).
 // - Enter: cell below (adds a row at the end). Shift+Enter: line break.
 // - Arrows move between cells at the edges; Up/Down leave the table at the
 //   top/bottom; Escape returns to the text.
 // - Drag a header grip to move a column.
 // - Right-click: insert/delete/move rows and columns, align, sort, format,
-//   or edit the table as plain Markdown.
+//   or switch the note to Source at the table.
 // - The source is re-aligned (padded pipes) on Tab/Enter and when you leave.
-import { EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, WidgetType, keymap } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { undo, redo, isolateHistory } from "@codemirror/commands";
@@ -20,9 +20,13 @@ import { askText, openMenu, openMenuAt, MenuItem } from "../ui/primitives";
 import { openPath } from "../core/native";
 import { root, state } from "../core/store";
 import { insertAttachments } from "./attachments";
-import { getLiveOpts, hydrateImages, hydrateMath, inlineHtml } from "./livepreview";
+import { hydrateMath, inlineHtml } from "./previewInlineHtml";
+import { hydrateImages } from "./previewAssets";
+import { openPreviewLink, showSource } from "./live/editing";
+import { ipc } from "../core/ipc";
 import { WRAP_PAIRS } from "./autopair";
-import { ltrRanges, RTL, rtlLine, tableDir } from "./bidi";
+import { tableDir } from "./bidi";
+import { cellMarkdown, formatCellText } from "./live/cellText";
 import { movedRanges } from "./commentRanges";
 
 import { t } from "../core/i18n";
@@ -33,21 +37,6 @@ import {
 } from "./tableModel";
 
 // ------------------------------------------------- "edit as Markdown"
-
-const setRawTable = StateEffect.define<number | null>();
-
-/** Table start that is temporarily shown as Markdown source (or null). */
-export const rawTableField = StateField.define<number | null>({
-  create: () => null,
-  update(v, tr) {
-    for (const e of tr.effects) if (e.is(setRawTable)) return e.value;
-    if (v == null) return v;
-    v = tr.changes.mapPos(v);
-    const r = tableAt(tr.state, v);
-    const sel = tr.state.selection.main;
-    return r && sel.to >= r.from && sel.from <= r.to ? v : null;
-  },
-});
 
 function tableAt(state: EditorState, pos: number): { from: number; to: number } | null {
   for (let n: any = syntaxTree(state).resolveInner(Math.min(state.doc.length, pos + 1), -1); n; n = n.parent) {
@@ -124,8 +113,9 @@ export class TableWidget extends WidgetType {
       const td = cell.parentElement as HTMLElement;
       td.style.textAlign = m.aligns[c] || "";
       if (cell === document.activeElement) {
-        if (cell !== writingCell && cell.innerText.replace(/\n$/, "") !== unesc(raw)) {
-          setRaw(cell, unesc(raw));
+        if (cell !== writingCell && cell.dataset.raw !== raw) {
+          cell.dataset.raw = raw;
+          paint(cell);
           caretToEnd(cell);
         }
         cell.dataset.raw = raw;
@@ -147,7 +137,7 @@ export class TableWidget extends WidgetType {
 }
 
 function paint(cell: HTMLElement) {
-  cell.innerHTML = inlineHtml(unesc(cell.dataset.raw ?? "")) || "";
+  cell.innerHTML = inlineHtml(unesc(cell.dataset.raw ?? ""), true) || "";
   hydrateImages(cell);
   hydrateMath(cell);
 }
@@ -173,7 +163,7 @@ function render(wrap: HTMLElement, m: Model, read = false) {
       const td = document.createElement(tag);
       if (m.aligns[c]) td.style.textAlign = m.aligns[c];
       const cell = el("div", "nz-cell");
-      if (!read) cell.contentEditable = "plaintext-only";
+      if (!read) cell.contentEditable = "true";
       cell.spellcheck = false;
       cell.dir = "auto";
       cell.dataset.r = String(r);
@@ -480,7 +470,7 @@ function enterTable(view: EditorView, dir: "up" | "down" | "left" | "right"): bo
     t = tableAt(s, next.from);
     if (!t || (forward ? t.from !== next.from : t.to !== next.to)) return false;
   }
-  if (!t || s.field(rawTableField, false) === t.from) return false;
+  if (!t) return false;
   const wrap = findWrap(view, t.from);
   const st = wrap && live.get(wrap);
   if (!wrap || !st) return false;
@@ -512,7 +502,7 @@ export const skipTableCaret = EditorView.updateListener.of((u) => {
   const sel = s.selection.main;
   if (!sel.empty) return;
   const t = tableAt(s, sel.head);
-  if (!t || sel.head < t.from || sel.head > t.to || s.field(rawTableField, false) === t.from) return;
+  if (!t || sel.head < t.from || sel.head > t.to) return;
   if (!findWrap(u.view, t.from)) return;
   const down = sel.head >= u.startState.selection.main.head;
   const target = down ? Math.min(s.doc.length, t.to + 1) : Math.max(0, t.from - 1);
@@ -595,7 +585,7 @@ function writeCell(cell: HTMLElement) {
   if (!st || !range) return;
   const r = Number(cell.dataset.r);
   const c = Number(cell.dataset.c);
-  const value = esc(cell.innerText.replace(/\n$/, "").replace(/\n/g, " "));
+  const value = esc(cellMarkdown(cell));
   const doc = st.view.state.doc;
   const line = doc.line(doc.lineAt(range.from).number + (r === 0 ? 0 : r + 1));
   const prefix = st.prefixes[r === 0 ? 0 : r + 1]?.length ?? 0;
@@ -631,29 +621,6 @@ function focusCell(wrap: HTMLElement, r: number, c: number) {
 function focusedCell(wrap: HTMLElement) {
   const a = document.activeElement as HTMLElement | null;
   return a && wrap.contains(a) && a.classList.contains("nz-cell") ? { r: Number(a.dataset.r), c: Number(a.dataset.c) } : null;
-}
-
-/**
- * The cell's Markdown while it is edited. In right-to-left text, inline code
- * and Latin runs are wrapped as left-to-right (as on editor lines), so
- * `free()` doesn't show as `()free`; the text itself is unchanged.
- */
-function setRaw(cell: HTMLElement, text: string) {
-  if (!RTL.test(text) || !rtlLine(text)) {
-    cell.textContent = text;
-    return;
-  }
-  cell.textContent = "";
-  let at = 0;
-  for (const [a, b] of ltrRanges(text)) {
-    if (a > at) cell.append(text.slice(at, a));
-    const span = document.createElement("span");
-    span.dir = "ltr";
-    span.textContent = text.slice(a, b);
-    cell.append(span);
-    at = b;
-  }
-  if (at < text.length) cell.append(text.slice(at));
 }
 
 function caretToEnd(el: HTMLElement) {
@@ -959,8 +926,7 @@ function wire(wrap: HTMLElement) {
     setCurrentCell(cell);
     if (cell.classList.contains("editing")) return;
     cell.classList.add("editing");
-    setRaw(cell, unesc(cell.dataset.raw ?? ""));
-    caretToEnd(cell);
+    if (!window.getSelection()?.anchorNode || !cell.contains(window.getSelection()!.anchorNode)) caretToEnd(cell);
   });
 
   wrap.addEventListener("focusout", (e) => {
@@ -1059,7 +1025,7 @@ function wire(wrap: HTMLElement) {
     const cell = (e.target as HTMLElement).closest?.(".nz-cell");
     if (link && cell && !cell.classList.contains("editing") && e.button === 0 && link.dataset.target) {
       e.preventDefault();
-      getLiveOpts()?.openLink(link.dataset.target, !!link.dataset.markdown);
+      live.get(wrap)?.view.state.facet(openPreviewLink)[0]?.(link.dataset.target, !!link.dataset.markdown);
     }
   });
 
@@ -1077,13 +1043,11 @@ function wire(wrap: HTMLElement) {
       if (k === "z" && !e.shiftKey) return handled(), undo(st.view);
       if ((k === "z" && e.shiftKey) || k === "y") return handled(), redo(st.view);
       if (grip) return;
-      const wrapSel = (mark: string) => {
-        const sel = window.getSelection()?.toString() ?? "";
-        document.execCommand("insertText", false, mark + sel + mark);
-      };
-      if (k === "b") return handled(), wrapSel("**");
-      if (k === "i") return handled(), wrapSel("*");
-      if (k === "e") return handled(), wrapSel("`");
+      const style = k === "b" ? "b" : k === "i" ? "i" : k === "e" ? "code" : null;
+      if (style) {
+        handled();
+        if (formatCellText(cell, style)) writeCell(cell);
+      }
       return;
     }
     if (grip) return;
@@ -1195,7 +1159,7 @@ function wire(wrap: HTMLElement) {
       { label: t("Sort by this column (Z→A)"), run: () => edit(wrap, (m) => void m.rows.sort((a, b) => cmp(b[c], a[c]))) },
       "-",
       { label: t("Format table"), run: () => edit(wrap, () => null) },
-      { label: t("Edit as Markdown"), run: () => editRaw(wrap) },
+      { label: t("Show source"), run: () => editRaw(wrap) },
       "-",
       {
         label: nRowsSel > 1 ? t("Delete {nRowsSel} rows", { nRowsSel }) : t("Delete row"),
@@ -1280,22 +1244,18 @@ function replaceImage(wrap: HTMLElement, cell: HTMLElement, idx: number, text: s
   });
 }
 
-/** Start editing the cell with the caret just after image `idx`'s source. */
+/** Place the caret after the rendered image without exposing its markup. */
 function editAtImage(cell: HTMLElement, idx: number) {
   clearImgSel();
-  const raw = cell.dataset.raw ?? "";
-  const span = imageSpans(raw)[idx];
+  const image = cell.querySelectorAll("img")[idx];
   cell.focus();
-  if (!span) return;
-  const off = unesc(raw.slice(0, span.to)).length;
-  const node = cell.firstChild;
-  if (!node || node.nodeType !== Node.TEXT_NODE) return;
-  const sel = window.getSelection();
-  const rg = document.createRange();
-  rg.setStart(node, Math.min(off, node.textContent!.length));
-  rg.collapse(true);
-  sel?.removeAllRanges();
-  sel?.addRange(rg);
+  if (!image?.isConnected) return;
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.setStartAfter(image);
+  range.collapse(true);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }
 
 /** `![[x|300]]` / `![alt|300](u)` → width; `null` when none. */
@@ -1325,8 +1285,7 @@ function imageMenu(wrap: HTMLElement, cell: HTMLElement, idx: number): (MenuItem
     {
       label: t("Open image"),
       run: async () => {
-        const o = getLiveOpts();
-        const abs = await o?.resolveAsset?.(o.notePath() ?? "", imageTarget(md));
+        const abs = await ipc.resolveAsset(state.active ?? "", imageTarget(md));
         if (abs) void openPath(abs);
       },
     },
@@ -1410,8 +1369,7 @@ function editRaw(wrap: HTMLElement) {
   const st = live.get(wrap);
   const range = rangeOf(wrap);
   if (!st || !range) return;
-  st.view.dispatch({ effects: setRawTable.of(range.from), selection: { anchor: range.from } });
-  st.view.focus();
+  showSource(st.view, range.from);
 }
 
 function deleteTable(wrap: HTMLElement) {

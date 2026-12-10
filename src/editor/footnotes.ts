@@ -3,7 +3,7 @@ import { StateField, type EditorState, type Extension, type Text } from "@codemi
 import { EditorView, hoverTooltip, showTooltip, type Tooltip } from "@codemirror/view";
 import { previewHtml } from "../core/blocks";
 import { t } from "../core/i18n";
-import { hydrateImages } from "./livepreview";
+import { hydrateImages } from "./previewAssets";
 import { markdownRanges } from "./markdownComments";
 
 /** `[^1]: word` is a footnote definition, but CommonMark also reads it as a
@@ -190,6 +190,12 @@ function refAt(state: EditorState, pos: number, side: "caret" | "hover"): Ref | 
     if (pos >= start && pos <= e) return { label: m[1], from, mark: s, to: e };
   }
   return null;
+}
+
+export function footnoteDefinitionRange(doc: Text, label: string) {
+  const block = definitionRuns(doc).flat().find(definition => definition.label === label);
+  if (!block) return null;
+  return { from: doc.line(block.first).from, to: doc.line(block.last).to };
 }
 
 /** The text of `[^label]: …`, with indented continuation lines. */

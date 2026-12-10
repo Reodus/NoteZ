@@ -1,6 +1,9 @@
 // Formatting actions behind the toolbar. Markdown uses NoteZ attribute
 // syntax (`::: {align=center}` blocks, `[text]{color=red}` spans); Typst
 // files get native Typst markup.
+import { beginVisualEdit, formattingEdit, visualEditTargets } from "./live/editing";
+import { editLiveLink } from "./live/linkEditing";
+import { editTechnicalBlock, renderFormula } from "./live/technicalEditor";
 import { ChangeSet, EditorSelection, EditorState, Line, SelectionRange } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { isolateHistory } from "@codemirror/commands";
@@ -421,7 +424,8 @@ function wrapParagraph(view: EditorView, open: string, close: string) {
   // paragraph), or Markdown reads the fence as part of that paragraph.
   const gapBefore = a > 1 && s.doc.line(a - 1).text.trim() ? "\n" : "";
   const gapAfter = b < s.doc.lines && s.doc.line(b + 1).text.trim() ? "\n" : "";
-  view.dispatch({ changes: [{ from, insert: gapBefore + open + "\n" }, { from: to, insert: "\n" + close + gapAfter }] });
+  view.dispatch({ changes: [{ from, insert: gapBefore + open + "\n" }, { from: to, insert: "\n" + close + gapAfter }],
+    annotations: [formattingEdit.of(true), isolateHistory.of("full")] });
 }
 
 // ----------------------------------------------- divs: align / direction
@@ -430,15 +434,6 @@ export function blockFormattingAt(state: EditorState, pos: number, key?: string)
   let div = markdownDivs(state.doc).at[state.doc.lineAt(pos).number];
   while (key && div && !Object.hasOwn(div.attrs, key)) div = div.parent;
   return div;
-}
-
-export function revealBlockFormatting(view: EditorView) {
-  const div = blockFormattingAt(view.state, view.state.selection.main.head, "align") ??
-    blockFormattingAt(view.state, view.state.selection.main.head);
-  if (!div) return;
-  const line = view.state.doc.line(div.open);
-  view.dispatch({ selection: { anchor: line.to }, scrollIntoView: true });
-  view.focus();
 }
 
 export function blockAttr(state: EditorState, pos: number, key: string): string | null {
@@ -472,11 +467,11 @@ export function setBlockAttr(view: EditorView, key: string, value: string | null
       if (close) changes.push({ from: Math.max(changes[0].to, close.from - 1), to: close.to });
       view.dispatch({
         changes,
-        annotations: isolateHistory.of("full"),
+        annotations: [formattingEdit.of(true), isolateHistory.of("full")],
       });
     } else {
       view.dispatch({ changes: { from: open.from, to: open.to, insert: `::: {${formatAttrs(attrs)}}` },
-        annotations: isolateHistory.of("full") });
+        annotations: [formattingEdit.of(true), isolateHistory.of("full")] });
     }
   } else if (value !== null) {
     wrapParagraph(view, `::: {${key}=${value}}`, ":::");
@@ -521,17 +516,19 @@ export function insertText(view: EditorView, text: string, cursorOffset?: number
   view.focus();
 }
 
+function blockInsertion(state: EditorState) {
+  const line = state.doc.lineAt(state.selection.main.head);
+  const blank = !line.text.trim();
+  const alreadySeparated = line.number === 1 || !state.doc.line(line.number - 1).text.trim();
+  return { from: blank ? line.from : line.to, to: line.to, padding: blank ? alreadySeparated ? "" : "\n" : "\n\n" };
+}
+
 /** Insert a block on its own lines (adds blank lines around as needed). */
 export function insertBlock(view: EditorView, block: string, cursorInBlock?: number) {
-  const s = view.state;
-  const line = s.doc.lineAt(s.selection.main.head);
-  const atEmpty = !line.text.trim();
-  const pos = atEmpty ? line.from : line.to;
-  const before = atEmpty ? (line.number > 1 && s.doc.line(line.number - 1).text.trim() ? "\n" : "") : "\n\n";
-  const text = `${before}${block}\n`;
+  const { from, to, padding } = blockInsertion(view.state);
   view.dispatch({
-    changes: { from: pos, to: atEmpty ? line.to : pos, insert: text },
-    selection: { anchor: pos + before.length + (cursorInBlock ?? block.length) },
+    changes: { from, to, insert: `${padding}${block}\n` },
+    selection: { anchor: from + padding.length + (cursorInBlock ?? block.length) },
     scrollIntoView: true,
   });
   view.focus();
@@ -550,6 +547,7 @@ export function insertTable(view: EditorView, rows: number, cols: number) {
 }
 
 export function insertLink(view: EditorView) {
+  if (view.state.field(visualEditTargets, false)) return void editLiveLink(view);
   const r = view.state.selection.main;
   const text = view.state.sliceDoc(r.from, r.to) || "link";
   if (isTypst()) {
@@ -568,6 +566,20 @@ export function insertImage(view: EditorView, vaultPath: string) {
 }
 
 export function insertMath(view: EditorView, display: boolean) {
+  if (view.state.field(visualEditTargets, false)) {
+    const range = display ? blockInsertion(view.state) : view.state.selection.main;
+    const edit = beginVisualEdit(view, range);
+    const initial = display ? "\\frac{a}{b}" : view.state.sliceDoc(range.from, range.to) || "x";
+    void editTechnicalBlock(t("Edit formula"), initial, {
+      multiline: display,
+      preview: code => renderFormula(code, display, true),
+    }).then(code => {
+      if (!code?.trim()) { edit.cancel(); return; }
+      if ("padding" in range) edit.commit(`${range.padding}$$\n${code}\n$$\n`);
+      else edit.commit(`$${code}$`);
+    });
+    return;
+  }
   if (isTypst()) {
     display ? insertBlock(view, "$ x^2 + y^2 = z^2 $", 2) : insertText(view, "$x$", 1);
   } else {
@@ -630,6 +642,17 @@ function insertMarkdownFootnote(view: EditorView, target: { from: number; to: nu
 /** Insert a fenced special block (```chart … ```). */
 export function insertFenced(view: EditorView, lang: string, code: string) {
   if (isTypst() && lang === "typst") return insertBlock(view, code);
+  if (!code && view.state.field(visualEditTargets, false)) {
+    const range = blockInsertion(view.state);
+    const edit = beginVisualEdit(view, range);
+    void editTechnicalBlock(lang || t("Code block"), "").then(next => {
+      if (next === null) { edit.cancel(); return; }
+      const longest = Math.max(2, ...Array.from(next.matchAll(/`{3,}/g), match => match[0].length));
+      const fence = "`".repeat(longest + 1);
+      edit.commit(`${range.padding}${fence}${lang}\n${next}\n${fence}\n`);
+    });
+    return;
+  }
   insertBlock(view, "```" + lang + "\n" + code.trimEnd() + "\n```", lang.length + 4);
 }
 

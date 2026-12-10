@@ -16,6 +16,7 @@ import { checkFootnoteComposer } from './footnote-cases.mjs';
 import { checkDragMotion } from './drag-motion-cases.mjs';
 import { checkWorkspace } from './workspace-cases.mjs';
 import { checkAudit } from './audit-cases.mjs';
+import { checkLiveControls, checkLiveLayout, checkLiveNumbering } from './live-preview-cases.mjs';
 const readingOnly=process.argv.includes('--reading');
 
 async function checkContentStability({evaluate, until, vault, scratch}) {
@@ -232,7 +233,17 @@ try {
  }
  const initializeTests = () => evaluate(`(async()=>{const s=await import('/src/core/store.ts'),c=await import('/src/core/comments.ts'),{ipc}=await import('/src/core/ipc.ts');window.test={s,c,ipc};window.testErrors=[];window.addEventListener('error',e=>window.testErrors.push(e.message));s.setPrefs('checkUpdates',false);s.setPrefs('snapshotDaily',false);s.setPrefs('updateLinks','always');s.setPrefs('confirmDelete',false);s.setPrefs('deleteToTrash',false);await c.loadComments(s.state.active)})()`);
  await initializeTests();
- if(readingOnly){
+ if(process.argv.includes('--live-numbering')) {
+  await checkLiveNumbering({evaluate,until,rpc});
+  assert.deepEqual(exceptions, []);
+ } else if (process.argv.includes('--live-layout')) {
+  await checkLiveLayout({evaluate,until,rpc,scratch});
+  assert.deepEqual(exceptions, []);
+  console.log('Live layout screenshots: '+scratch);
+ } else if (process.argv.includes('--live-controls')) {
+  await checkLiveControls({evaluate,until,rpc});
+  assert.deepEqual(exceptions, []);
+ } else if(readingOnly){
   await checkReading({evaluate,rpc,sleep,until,scratch,vault,original:readingText});
   assert.deepEqual(await evaluate('window.testErrors'),[]);assert.equal(exceptions.length,0,JSON.stringify(exceptions));assert.deepEqual(layoutWarnings,[],'editor geometry must stabilize');
   console.log('Reading artifacts: '+scratch);
@@ -251,6 +262,9 @@ try {
  } else {
  await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
  await until(()=>evaluate("innerWidth===1280&&!window.test.s.compactWorkspace()"),'desktop workspace width');
+ await checkLiveNumbering({evaluate,until,rpc});
+ await checkLiveLayout({evaluate,until,rpc,scratch});
+ await checkLiveControls({evaluate,until,rpc});
  await checkContentStability({evaluate,until,vault,scratch});
  await checkAudit({evaluate,rpc,until,vault,scratch});
  await checkWorkspace({evaluate,rpc,until,vault,scratch,reload:async()=>{

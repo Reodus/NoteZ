@@ -10,7 +10,7 @@ import { app, notify } from "../core/app";
 import { prefs, root, saveAll, state } from "../core/store";
 import { ensureBlockId, linkName, newBlockId, previewHtml } from "../core/blocks";
 import { mapUnchangedRange } from "../core/textChange";
-import { hydrateImages } from "./livepreview";
+import { hydrateImages } from "./previewAssets";
 import { footnotePeek } from "./footnotes";
 
 import { t } from "../core/i18n";
@@ -245,11 +245,11 @@ const ASSET = /\.(png|jpe?g|gif|webp|svg|bmp|avif|pdf|mp3|wav|ogg|m4a|mp4|webm|m
 class EmbedWidget extends WidgetType {
   private off?: () => void;
   private gone = false;
-  constructor(readonly target: string, readonly from: string) {
+  constructor(readonly target: string, readonly from: string, readonly readOnly: boolean) {
     super();
   }
   eq(o: EmbedWidget) {
-    return o.target === this.target && o.from === this.from;
+    return o.target === this.target && o.from === this.from && o.readOnly === this.readOnly;
   }
   toDOM() {
     const el = document.createElement("div");
@@ -260,7 +260,7 @@ class EmbedWidget extends WidgetType {
       // A database view.
       el.classList.add("base");
       void import("../ui/BaseView").then((m) => {
-        if (!this.gone) this.off = m.mountBaseEmbed(el, this.target);
+        if (!this.gone) this.off = m.mountBaseEmbed(el, this.target, this.from, this.readOnly);
       });
       return el;
     }
@@ -305,7 +305,7 @@ function buildEmbeds(st: import("@codemirror/state").EditorState): DecorationSet
     else if (!fence && text.includes("![[")) {
       const m = /^\s*!\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]\s*$/.exec(text);
       if (m && !ASSET.test(m[1].split("#")[0].trim())) {
-        b.add(pos + text.length, pos + text.length, Decoration.widget({ widget: new EmbedWidget(m[1].trim(), from), block: true, side: 1 }));
+        b.add(pos + text.length, pos + text.length, Decoration.widget({ widget: new EmbedWidget(m[1].trim(), from, st.readOnly), block: true, side: 1 }));
       }
     }
     pos += text.length + 1;
@@ -316,6 +316,7 @@ function buildEmbeds(st: import("@codemirror/state").EditorState): DecorationSet
 const embedField = StateField.define<DecorationSet>({
   create: (st) => buildEmbeds(st),
   update(deco, tr) {
+    if (tr.startState.readOnly !== tr.state.readOnly) return buildEmbeds(tr.state);
     if (!tr.docChanged) return deco;
     // Rebuild only when an embed line could have changed.
     let touched = false;

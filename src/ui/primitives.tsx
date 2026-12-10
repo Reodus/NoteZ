@@ -235,14 +235,14 @@ export interface MenuItem {
   items?: (MenuItem | "-")[];
 }
 
-const [menu, setMenu] = createSignal<{ x: number; y: number; items: (MenuItem | "-")[] } | null>(null);
+const [menu, setMenu] = createSignal<{ x: number; y: number; items: (MenuItem | "-")[]; anchor?: HTMLElement } | null>(null);
 /** Where focus was when the menu opened; it goes back there after Esc or a choice. */
 let menuBefore: HTMLElement | null = null;
 
 /** Open the context menu at a point (e.g. under a "more" button). */
-export function openMenuAt(x: number, y: number, items: (MenuItem | "-")[]) {
+export function openMenuAt(x: number, y: number, items: (MenuItem | "-")[], anchor?: HTMLElement) {
   if (!menu()) menuBefore = document.activeElement as HTMLElement | null;
-  setMenu({ x, y, items });
+  setMenu({ x, y, items, anchor });
 }
 
 export function openMenu(e: MouseEvent, items: (MenuItem | "-")[]) {
@@ -297,13 +297,33 @@ export function MenuHost() {
             role="menu"
             tabindex="-1"
             ref={(el) => {
-              // Keep inside the window, measured once laid out; take the keyboard.
-              requestAnimationFrame(() => {
-                const r = el.getBoundingClientRect();
-                if (r.right > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - r.width - 8)}px`;
-                if (r.bottom > window.innerHeight - 8) el.style.top = `${Math.max(8, window.innerHeight - r.height - 8)}px`;
+              const anchor = m().anchor;
+              const place = () => {
+                if (!el.isConnected) return;
+                const { width, height } = el.getBoundingClientRect();
+                const bounds = anchor?.getBoundingClientRect();
+                const x = bounds ? (uiRtl ? bounds.right - width : bounds.left) : m().x;
+                const y = bounds ? bounds.bottom + 4 : m().y;
+                el.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
+                el.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+              };
+              const frame = requestAnimationFrame(() => {
+                place();
                 el.focus({ preventScroll: true });
               });
+              onCleanup(() => cancelAnimationFrame(frame));
+              if (anchor) {
+                const observer = new ResizeObserver(place);
+                observer.observe(el);
+                observer.observe(anchor.closest(".editor") ?? anchor);
+                window.addEventListener("resize", place);
+                window.addEventListener("scroll", place, true);
+                onCleanup(() => {
+                  observer.disconnect();
+                  window.removeEventListener("resize", place);
+                  window.removeEventListener("scroll", place, true);
+                });
+              }
             }}
             style={{ left: `${m().x}px`, top: `${m().y}px` }}
             onMouseDown={(e) => e.stopPropagation()}

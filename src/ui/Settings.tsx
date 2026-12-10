@@ -321,7 +321,7 @@ export default function Settings(props: { tab?: string; onClose: () => void }) {
           </Section>
 
           <Section id="editor">
-            <Field label={t("Editing mode")} hint={t("Live preview hides Markdown syntax except on the line you are editing (Ctrl+Shift+M).")}>
+            <Field label={t("Editing mode")} hint={t("Live preview keeps Markdown syntax hidden. Use Source to edit the markup (Ctrl+Shift+M).")}>
               <Segmented value={prefs.editorMode} onChange={(v) => setPrefs("editorMode", v as typeof prefs.editorMode)}
                 options={[{ value: "live", label: t("Live preview") }, { value: "source", label: t("Source") }, { value: "read", label: t("Read only") }]} />
             </Field>

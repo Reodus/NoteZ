@@ -15,7 +15,7 @@ import {
   insertFootnote, insertFenced, insertLink, insertCallout, insertText, isTypst,
 } from "./format";
 import { TEMPLATES } from "../ui/DiagramGallery";
-import { CALLOUTS } from "./livepreview";
+import { CALLOUTS } from "./callouts";
 import { setDialog, notesList } from "../core/store";
 import { app, SlashCommand } from "../core/app";
 import { stem } from "../core/ipc";

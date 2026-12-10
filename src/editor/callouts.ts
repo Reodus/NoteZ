@@ -1,0 +1,16 @@
+export const CALLOUTS: Record<string, { label: string; icon: string; color?: string }> = {
+  note: { label: "Note", icon: "ℹ" },
+  info: { label: "Info", icon: "ℹ" },
+  tip: { label: "Tip", icon: "💡" },
+  important: { label: "Important", icon: "❕" },
+  warning: { label: "Warning", icon: "⚠" },
+  caution: { label: "Caution", icon: "⛔" },
+  danger: { label: "Danger", icon: "⛔" },
+  success: { label: "Success", icon: "✓" },
+  question: { label: "Question", icon: "?" },
+  quote: { label: "Quote", icon: "❝" },
+  abstract: { label: "Summary", icon: "≡" },
+  example: { label: "Example", icon: "☰" },
+  todo: { label: "To do", icon: "☐" },
+  bug: { label: "Bug", icon: "🐞" },
+};

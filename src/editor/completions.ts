@@ -13,7 +13,7 @@ import { ipc } from "../core/ipc";
 import { state } from "../core/store";
 import { app } from "../core/app";
 import { LANGUAGE_CODES, languageLabel } from "../core/languages";
-import { CALLOUTS } from "./livepreview";
+import { CALLOUTS } from "./callouts";
 import { findEmoji } from "./emoji";
 import { frontmatterRange } from "../core/frontmatter";
 import { templatesDir } from "../plugins/templates";

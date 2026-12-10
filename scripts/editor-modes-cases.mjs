@@ -69,14 +69,29 @@ async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
   const mode = (name) => evaluate(`window.test.s.setPrefs('editorMode', ${JSON.stringify(name)})`);
   await evaluate(`window.test.s.setWorkspaceLayout('editor')`);
   await open('ListDirection.md', note);
+  const viewport = await evaluate('({width:innerWidth,height:innerHeight})');
+  await rpc('Emulation.setDeviceMetricsOverride', {...viewport,height: Math.max(viewport.height, 1200),deviceScaleFactor:1,mobile:false});
+  await until(() => evaluate("innerHeight >= 1200"), 'all list-direction rows fit in the viewport');
   for (const name of ['source', 'live', 'read']) {
     await mode(name);
+    await evaluate(`(async()=> {
+      await new Promise(requestAnimationFrame);
+      const view=window.test.s.editorView();
+      view.scrollDOM.scrollTop=0;
+      view.requestMeasure();
+      await new Promise(requestAnimationFrame);
+    })()`);
+    await until(() => evaluate(`document.querySelector('.cm-content').textContent.includes('ادامهٔ چک‌لیست')`), `${name} list fixtures rendered`);
     const layout = await evaluate(`(() => {
       const v = window.test.s.editorView();
       const coords = (pos, side) => v.coordsAtPos(pos, side);
       const lines = [...v.contentDOM.querySelectorAll('.cm-line')];
       const line = (text) => lines.find(line => line.textContent.includes(text));
-      const style = (text) => getComputedStyle(line(text));
+      const style = (text) => {
+        const element = line(text);
+        if (!element) throw new Error("Missing list row: " + text);
+        return getComputedStyle(element);
+      };
       const doc = v.state.doc.toString();
       const examples = ${JSON.stringify(examples)};
       const rows = examples.map(([en, fa]) => {
@@ -148,6 +163,7 @@ async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
   await rpc('Network.setBlockedURLs', { urls: ['*://*.example.invalid/*'] });
   for (const name of ['source', 'live', 'read']) {
     await mode(name);
+    await away();
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
     for (const [label, url] of [[bare, bare], [auto, auto], ['راهنمای اصلی', labeled]]) {
       const point = await hover(label);
@@ -173,6 +189,7 @@ async function checkMarkdownLayout({ evaluate, rpc, until, vault }) {
   await until(() => evaluate(`document.querySelector('.cm-nz-preview-head')?.textContent === 'Audit'`), 'existing wiki hover');
   await away();
   await rpc('Network.setBlockedURLs', { urls: [] });
+  await rpc('Emulation.setDeviceMetricsOverride', {...viewport,deviceScaleFactor:1,mobile:false});
   assert.equal(readFileSync(path.join(vault, 'LinkHover.md'), 'utf8'), hoverNote);
   await evaluate(`window.test.s.openNote('Audit.md')`);
   console.log('Markdown lists and offline URL hover: Source, Live, Reading');
@@ -233,22 +250,24 @@ export async function checkEditorModes({ evaluate, rpc, until, vault, scratch })
   await key('z', 'KeyZ', 90, mod);
   assert.equal(await editorText(), original);
 
-  await evaluate(`document.querySelector('.cm-nz-lp-image .cm-nz-img-btn.edit').click()`);
-  assert.equal(await evaluate('window.test.s.editorView().state.selection.main.head'), original.indexOf('Caption') + 'Caption'.length);
-  const captionEdit = original.indexOf('Caption') + 'Caption'.length;
-  await key('Backspace', 'Backspace', 8);
-  assert.equal(await editorText(), original.slice(0, captionEdit - 1) + original.slice(captionEdit), 'Backspace changes only the preceding caption character');
+  await evaluate("document.querySelector('.nz-image-options').click()");
+  await evaluate(`Array.from(document.querySelectorAll('.context-menu .menu-item')).find(button => /caption|زیرنویس/.test(button.textContent)).click()`);
+  await until(() => evaluate(`!!document.querySelector('.nz-caption-input')`), 'caption input');
+  await rpc('Input.insertText', { text: 'New caption فارسی' });
+  await key('Enter', 'Enter', 13);
+  assert.equal(await editorText(), original.replace('Caption', 'New caption فارسی'));
   assert.ok(await evaluate(`window.test.s.editorView().contentDOM.textContent.includes('Following paragraph')`));
+  await evaluate('window.test.s.editorView().focus()');
   await key('z', 'KeyZ', 90, mod);
   assert.equal(await editorText(), original);
-
   const close = original.indexOf(caption) + caption.length - 1;
-  await evaluate(`window.test.s.editorView().dispatch({selection:{anchor:${close + 1}}})`);
+  await prefs('source');
+  await evaluate(`(()=>{const v=window.test.s.editorView();v.dispatch({selection:{anchor:${close + 1}}}); v.focus()})()`);
   await key('Backspace', 'Backspace', 8);
   assert.equal(await editorText(), original.slice(0, close) + original.slice(close + 1));
-  assert.ok(await evaluate(`window.test.s.editorView().contentDOM.textContent.includes('Following paragraph')`), 'incomplete image leaves following text visible');
   await rpc('Input.insertText', { text: ')' });
   assert.equal(await editorText(), original);
+  await prefs('live');
 
   // Newlines inside a valid CommonMark image cannot become an inline
   // CodeMirror replacement. Leaving the image must keep the suffix visible.
@@ -279,7 +298,7 @@ export async function checkEditorModes({ evaluate, rpc, until, vault, scratch })
     v.focus();
     return {readOnly:v.state.readOnly,editable:v.contentDOM.isContentEditable,
       selected:v.state.sliceDoc(start,v.state.selection.main.head),
-      controls:!!document.querySelector('.editor .cm-nz-handle, .editor .nz-column-grip, .editor .cm-nz-img-btn.edit'),
+      controls:!!document.querySelector('.editor .cm-nz-handle, .editor .nz-column-grip, .editor .nz-caption-input'),
       formatted:!v.contentDOM.textContent.includes('**Following paragraph**')};
   })()`);
   assert.deepEqual(read, { readOnly: true, editable: false, selected: 'Following paragraph', controls: false, formatted: true });

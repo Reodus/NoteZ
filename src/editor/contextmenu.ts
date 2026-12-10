@@ -11,10 +11,11 @@ import { noteOpenRevision, root, state } from "../core/store";
 import { exportNote, exportFormats, exportLabel } from "../core/render";
 import {
   toggleInline, setBlockStyle, toggleList, insertLink, insertTable, insertMath, insertFootnote,
-  insertFenced, insertBlock, insertCallout, isTypst, BlockStyle,
+  insertFenced, insertBlock, insertCallout, isTypst, BlockStyle, blockFormattingAt,
 } from "./format";
 import { syntaxTree } from "@codemirror/language";
-import { CALLOUTS } from "./livepreview";
+import { visualEditTargets } from "./live/editing";
+import { CALLOUTS } from "./callouts";
 import { selectedListItems, setListDirection } from "./listLayout";
 
 import { app } from "../core/app";
@@ -156,6 +157,23 @@ function buildMenu(view: EditorView, pos: number, openLink: (target: string, mar
     { label: t("Select all"), hint: "Ctrl+A", run: () => (view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }), view.focus()) },
     "-",
   );
+
+  if (view.state.field(visualEditTargets, false)) {
+    const block = blockFormattingAt(view.state, pos);
+    if (block?.close != null) {
+      const doc = view.state.doc;
+      const anchor = doc.line(block.open).from;
+      const head = doc.line(block.close).to;
+      items.push({
+        label: t("Select formatting block"),
+        run: () => {
+          if (view.state.doc !== doc) return;
+          view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
+          view.focus();
+        },
+      }, "-");
+    }
+  }
 
   if (appCommentsEnabled()) {
     items.push({ label: t("Add comment"), hint: "Ctrl+Alt+M", run: () => void addComment() });

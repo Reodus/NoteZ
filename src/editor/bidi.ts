@@ -20,7 +20,7 @@
 // Lines inside a `::: {dir=rtl}` / `::: {dir=ltr}` block (the toolbar's
 // paragraph-direction buttons) or a `::: {lang=ar}` block take that direction
 // instead of the guess.
-import { EditorSelection, Prec, RangeSetBuilder, type EditorState } from "@codemirror/state";
+import { EditorSelection, Facet, Prec, RangeSetBuilder, type EditorState } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { Decoration, DecorationSet, Direction, EditorView, keymap, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { RTL, rtlLine, explicitDirAt, explicitDirs } from "./dirrules";
@@ -32,6 +32,15 @@ const autoDir = Decoration.line({ attributes: { dir: "auto" } });
 const rtlDir = Decoration.line({ attributes: { dir: "rtl" } });
 const ltrDir = Decoration.line({ attributes: { dir: "ltr" } });
 const ltrRun = Decoration.mark({ bidiIsolate: Direction.LTR, class: "cm-nz-ltr-run", attributes: { dir: "ltr" } });
+// Keep the suffix separate from the digits so the RTL line orders the two
+// parts, while each part keeps its LTR glyphs (especially the closing parenthesis).
+const orderedListSuffix = Decoration.mark({
+  bidiIsolate: Direction.LTR,
+  class: "cm-nz-source-list-suffix",
+  attributes: { dir: "ltr" },
+});
+export const sourceListMarkers = Facet.define<boolean, boolean>({ combine: values => values[0] ?? false });
+
 // Include the replacement widget when it covers the entire marker.
 const listPrefix = Decoration.mark({ class: "cm-nz-lp-prefix", inclusive: true });
 
@@ -168,6 +177,7 @@ function build(view: EditorView): Decos {
   const runs = new RangeSetBuilder<Decoration>();
   const prefixes = new RangeSetBuilder<Decoration>();
   const doc = view.state.doc;
+  const source = view.state.facet(sourceListMarkers);
   const lists = listLines(view.state);
   const ranges = view.visibleRanges;
   const last = ranges.length ? doc.lineAt(ranges[ranges.length - 1].to).number : 0;
@@ -187,7 +197,11 @@ function build(view: EditorView): Decos {
       const dir = lineDirection(line.text, forced);
       const rtl = dir === "rtl";
       lines.add(line.from, line.from, rtl ? rtlDir : dir === "ltr" ? ltrDir : autoDir);
-      const marks: [number, number, Decoration][] = rtl ? ltrRanges(line.text).map(([a, b]) => [a, b, ltrRun]) : [];
+      const sourceOrder = rtl && source && list && !list.continuation && list.item.number !== null;
+      const proseStart = sourceOrder ? (list.item.taskMarker?.to ?? list.item.marker.to) - line.from : 0;
+      const marks: [number, number, Decoration][] = rtl
+        ? ltrRanges(line.text.slice(proseStart)).map(([from, to]) => [from + proseStart, to + proseStart, ltrRun])
+        : [];
       if (list?.item) {
         const { marker, number, taskMarker } = list.item;
         const first = doc.lineAt(marker.from);
@@ -207,7 +221,11 @@ function build(view: EditorView): Decos {
             const end = taskMarker?.to ?? marker.to;
             const space = /[ \t]/.test(doc.sliceString(end, end + 1)) ? 1 : 0;
             prefixes.add(line.from, end + space, listPrefix);
-            if (rtl && (ordered || taskMarker)) {
+            if (sourceOrder) {
+              const suffix = marker.to - 1 - line.from;
+              marks.push([marker.from - line.from, suffix, ltrRun], [suffix, suffix + 1, orderedListSuffix]);
+              if (taskMarker) marks.push([taskMarker.from - line.from, taskMarker.to - line.from, ltrRun]);
+            } else if (rtl && (ordered || taskMarker)) {
               marks.push([marker.from - line.from, end - line.from, ltrRun]);
             }
           }
@@ -230,6 +248,7 @@ const autoDirPlugin = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       if (u.docChanged || u.viewportChanged || u.startState.tabSize !== u.state.tabSize || u.startState.readOnly !== u.state.readOnly ||
+          u.startState.facet(sourceListMarkers) !== u.state.facet(sourceListMarkers) ||
           syntaxTree(u.startState) !== syntaxTree(u.state)) this.decos = build(u.view);
     }
   },

@@ -67,10 +67,10 @@ export async function checkEditor({evaluate,rpc,sleep}) {
   const selection=await evaluate(`(()=>{const v=window.test.s.editorView();return {head:v.state.selection.main.head,end:v.state.doc.line(5).to}})()`);
   assert.equal(selection.head,selection.end,mode+': click past LTR word at RTL row end');
  }
- await evaluate(`(()=>{const v=window.test.s.editorView();window.test.s.setPrefs('editorMode','live');const p=v.state.doc.toString().indexOf('تصویر');v.dispatch({selection:{anchor:p},scrollIntoView:true})})()`);await sleep(500);
+ await evaluate(`(()=>{const v=window.test.s.editorView();window.test.s.setPrefs('editorMode','source');const p=v.state.doc.toString().indexOf('تصویر');v.dispatch({selection:{anchor:p},scrollIntoView:true})})()`);await sleep(500);
  const point=await evaluate(`(()=>{const v=window.test.s.editorView(),c=v.coordsAtPos(v.state.selection.main.head);return {x:c.left,y:c.top+5}})()`);
  await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...point});await sleep(300);
- const geometry=await evaluate(`(()=>{const h=document.querySelector('.cm-nz-handle.visible'),preview=document.querySelector('.cm-nz-lp-image.preview'),line=preview?.closest('.cm-line');return {handle:h?.getBoundingClientRect().toJSON(),line:line?.getBoundingClientRect().toJSON(),height:window.test.s.editorView().defaultLineHeight,editor:window.test.s.editorView().dom.getBoundingClientRect().toJSON(),rtl:document.documentElement.dir==='rtl',source:line?.querySelector('.cm-nz-ltr-run')?.getBoundingClientRect().toJSON()}})()`);
+ const geometry=await evaluate(`(()=>{const h=document.querySelector('.cm-nz-handle.visible'),line=[...document.querySelectorAll('.cm-line')].find(element=>element.textContent.includes('تصویر.svg'));return {handle:h?.getBoundingClientRect().toJSON(),line:line?.getBoundingClientRect().toJSON(),height:window.test.s.editorView().defaultLineHeight,editor:window.test.s.editorView().dom.getBoundingClientRect().toJSON(),rtl:document.documentElement.dir==='rtl',source:line?.querySelector('.cm-nz-ltr-run')?.getBoundingClientRect().toJSON()}})()`);
  assert.ok(geometry.handle&&geometry.line,JSON.stringify(geometry));
  assert.ok(geometry.handle.top>=geometry.line.top-1&&geometry.handle.bottom<=geometry.line.top+geometry.height+2,'image source grip aligns with text row: '+JSON.stringify(geometry));
  assert.ok(Math.abs(geometry.rtl?geometry.editor.right-geometry.handle.right:geometry.handle.left-geometry.editor.left)<=5,'image grip stays in the interface gutter: '+JSON.stringify(geometry));

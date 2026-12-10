@@ -214,7 +214,7 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
   copyFileSync(path.join(vault, 'pixel.png'), path.join(vault, 'moves', 'pixel.png'));
   assert.deepEqual(await ui(`
     const {linkTo}=await import('/src/ui/fileMenu.tsx');
-    const {resolveImage}=await import('/src/editor/livepreview.ts');
+    const {resolveImage}=await import('/src/editor/previewAssets.ts');
     await s.refreshTree();
     const links=['pixel.png','moves/pixel.png'].map(linkTo);
     const resolved=await Promise.all(links.map(link=>resolveImage(link.slice(3,-2),'moves/peer.md')));
@@ -436,8 +436,8 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
   await ui(`await s.openNote('Audit-markers.md'); s.setPrefs('editorMode','read');`);
   const markerRows = `Array.from(document.querySelectorAll('.cm-nz-read .cm-nz-list-item'))`;
   await until(() => evaluate(`${markerRows}.length===4`), 'B5 B6 all list markers are rendered');
-  assert.deepEqual(await evaluate(`${markerRows}.map(row=>[row.dir,row.querySelector('.cm-nz-lp-number')?.textContent??null,!!row.querySelector('input[type=checkbox]')])`),
-    [['ltr','7.',false], ['rtl','8.',true], ['ltr',null,false], ['ltr',null,true]], 'B5 B6 item direction preserves ordinal and task marker semantics');
+  assert.deepEqual(await evaluate(`${markerRows}.map(row=>[row.dir,row.querySelector('.nz-list-number')?.textContent??null,!!row.querySelector('input[type=checkbox]')])`),
+    [['ltr','7',false], ['rtl','8',true], ['ltr',null,false], ['ltr',null,true]], 'B5 B6 item direction preserves ordinal and task marker semantics');
   assert.deepEqual(await evaluate(`${markerRows}.slice(0,2).map(row=>{
     const marker=row.querySelector('.cm-nz-lp-number').getBoundingClientRect();
     const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);
@@ -460,7 +460,7 @@ export async function checkAudit({ evaluate, rpc, until, vault, scratch }) {
   assert.equal(await evaluate("document.querySelector('.cm-nz-read table tr')?.cells.length"), 2, 'B7 quoted table keeps exactly two columns');
   assert.equal(await evaluate("document.querySelector('.cm-nz-read .cm-nz-underline')?.textContent"), 'under', 'B10 renders underline');
   assert.equal(await ui(`
-    const { inlineHtml }=await import('/src/editor/livepreview.ts');
+    const { inlineHtml }=await import('/src/editor/previewInlineHtml.ts');
     return inlineHtml(${JSON.stringify('`**x** %%y%%` _italic_ __bold__')});
   `), '<code>**x** %%y%%</code> <i>italic</i> <b>bold</b>', 'B8 code in a cell stays literal');
   assert.equal(await ui(`

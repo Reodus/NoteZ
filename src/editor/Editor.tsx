@@ -1,11 +1,12 @@
 import { onCleanup, onMount, createEffect, on } from "solid-js";
-import { Annotation, Compartment, EditorState, Extension, Prec, Transaction } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Extension, Prec, Text, Transaction } from "@codemirror/state";
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, dropCursor,
   highlightSpecialChars, rectangularSelection, crosshairCursor, placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { markdownDivs } from "./dirrules";
 import { spacedImages } from "./imageSyntax";
 import { tableBoundaries } from "./tableSyntax";
 import { listDirectionSyntax } from "./listLayout";
@@ -28,11 +29,12 @@ import { dirname, ipc, isNotePath, stem, LinkInfo } from "../core/ipc";
 import { frontmatterRange } from "../core/frontmatter";
 import { textChange } from "../core/textChange";
 import { preview } from "../core/render";
-import { bidi } from "./bidi";
+import { bidi, sourceListMarkers } from "./bidi";
 import { typst } from "./typst-lang";
 import { styling, themeCss } from "./styling";
 import { blockPreviews } from "./widgets";
-import { livePreview } from "./livepreview";
+import { markdownLive } from "./live";
+import { openPreviewLink } from "./live/editing";
 import { delimiterBackspace, markdownCodeAutoPair, mathAutoPair, wrapSelection } from "./autopair";
 import { richPaste } from "./paste";
 import { pointerHold } from "./pointer";
@@ -219,6 +221,7 @@ function whenShown(path: string, fn: () => void, tries = 20) {
 const linkClick = EditorView.domEventHandlers({
   mousedown(e, view) {
     if (!(e.ctrlKey || e.metaKey)) return false;
+    if ((e.target as HTMLElement).closest?.(".cm-nz-live .cm-nz-lp-link[data-target]")) return false;
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     if (pos == null) return false;
     const tree = syntaxTree(view.state);
@@ -323,6 +326,7 @@ export default function Editor() {
     const read = prefs.editorMode === "read";
     return [
       EditorState.readOnly.of(read),
+      sourceListMarkers.of(prefs.editorMode === "source" && !typst),
       EditorView.editable.of(!read),
       EditorView.contentAttributes.of(read ? { tabindex: "0", "aria-readonly": "true" } : {}),
       read ? EditorView.editorAttributes.of({ class: "cm-nz-read" }) : [
@@ -334,20 +338,25 @@ export default function Editor() {
         typst ? [] : markdownBlockTools,
       ],
       prefs.editorMode !== "source" && !typst ? liveEmbeds : [],
-      livePreview(prefs.editorMode !== "source", typst, {
-        openLink: (target, markdown) => void openLinkTarget(target, markdown),
-        notePath: () => current,
-        vaultRoot: () => root(),
-        resolveAsset: (note, url) => ipc.resolveAsset(note, url),
-      }),
+      openPreviewLink.of((target, markdown) => void openLinkTarget(target, markdown)),
+      prefs.editorMode !== "source" && !typst ? markdownLive() : [],
     ];
   };
 
-  const makeState = (path: string, doc: string) =>
-    EditorState.create({
+  const makeState = (path: string, source: string) => {
+    const doc = Text.of(source.split("\n"));
+    const markdownNote = path.toLowerCase().endsWith(".md");
+    // Start below Properties and past any invisible leading formatting fences.
+    let anchor = markdownNote ? frontmatterRange(source)?.bodyStart ?? 0 : 0;
+    if (markdownNote && prefs.editorMode !== "source" && doc.lineAt(anchor).text.trimStart().startsWith(":::")) {
+      const { markers } = markdownDivs(doc);
+      while (markers.has(doc.lineAt(anchor).number) && doc.lineAt(anchor).to < doc.length) {
+        anchor = doc.lineAt(anchor).to + 1;
+      }
+    }
+    return EditorState.create({
       doc,
-      // Start below the frontmatter so it shows as the Properties card.
-      selection: { anchor: path.toLowerCase().endsWith(".md") ? frontmatterRange(doc)?.bodyStart ?? 0 : 0 },
+      selection: { anchor },
       extensions: [
         vimComp.of(vimExt && prefs.vimMode && prefs.editorMode !== "read" ? vimExt : []),
         prefsComp.of(editorPrefs()),
@@ -388,6 +397,7 @@ export default function Editor() {
         }),
       ],
     });
+  };
 
   function show(path: string | null) {
     if (!view) return;

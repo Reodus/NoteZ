@@ -8,7 +8,7 @@ import { ipc, stem, SrsCard, SrsSched } from "../core/ipc";
 import { app, notify } from "../core/app";
 import { openNote, prefs, root, setDialog, vaultChanging } from "../core/store";
 import { previewHtml } from "../core/blocks";
-import { hydrateImages } from "../editor/livepreview";
+import { hydrateImages } from "../editor/previewAssets";
 import { srsSettings } from "../core/srs";
 
 import { t, tn, num } from "../core/i18n";

@@ -3,10 +3,14 @@
 // `yaml` Document API (comments and key order survive) as one undo step.
 import { WidgetType, EditorView } from "@codemirror/view";
 import { parseDocument } from "yaml";
-import { editFrontmatter, renameFrontmatterKey, frontmatterRange } from "../core/frontmatter";
-import { getLiveOpts, hydrateMath, inlineHtml } from "./livepreview";
+import { editFrontmatter, renameFrontmatterKey, frontmatterRange, readFrontmatter } from "../core/frontmatter";
+import { cellMarkdown } from "./live/cellText";
+import { hydrateMath, inlineHtml } from "./previewInlineHtml";
+import { openPreviewLink, showSource } from "./live/editing";
 
 import { t } from "../core/i18n";
+import { notify } from "../core/app";
+import { root, state } from "../core/vaultState";
 type Scalar = string | number | boolean | null;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isScalar = (v: unknown): v is Scalar => v === null || ["string", "number", "boolean"].includes(typeof v);
@@ -38,7 +42,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): 
   return e;
 }
 
-/** A one-line contenteditable that shows rendered Markdown until focused. */
+/** A one-line editable property that keeps its inline formatting on focus. */
 function inlineEditor(raw: string, placeholder: string, commit: (v: string) => void, render = true, enter?: () => void): HTMLElement {
   const el = h("div", "nz-prop-edit");
   el.contentEditable = "true";
@@ -46,16 +50,13 @@ function inlineEditor(raw: string, placeholder: string, commit: (v: string) => v
   el.dir = "auto";
   el.dataset.placeholder = placeholder;
   let value = raw;
-  const paint = () => (render ? ((el.innerHTML = inlineHtml(value)), hydrateMath(el)) : (el.textContent = value));
+  const paint = () => (render ? ((el.innerHTML = inlineHtml(value, true)), hydrateMath(el)) : (el.textContent = value));
   paint();
-  el.addEventListener("focus", () => {
-    if (el.textContent !== value) el.textContent = value;
-  });
   el.addEventListener("mousedown", (e) => {
     const link = (e.target as HTMLElement).closest?.(".cm-nz-lp-link") as HTMLElement | null;
     if (link && document.activeElement !== el) {
       e.preventDefault();
-      getLiveOpts()?.openLink(link.dataset.target ?? "");
+      EditorView.findFromDOM(el.closest(".cm-editor")!)?.state.facet(openPreviewLink)[0]?.(link.dataset.target ?? "");
     }
   });
   el.addEventListener("keydown", (e) => {
@@ -65,7 +66,7 @@ function inlineEditor(raw: string, placeholder: string, commit: (v: string) => v
       enter?.();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      el.textContent = value;
+      paint();
       el.blur();
     }
   });
@@ -75,7 +76,7 @@ function inlineEditor(raw: string, placeholder: string, commit: (v: string) => v
     document.execCommand("insertText", false, t);
   });
   el.addEventListener("blur", () => {
-    const next = (el.textContent ?? "").replace(/ /g, " ").trim();
+    const next = (render ? cellMarkdown(el) : el.textContent ?? "").replace(/ /g, " ").trim();
     if (next !== value) {
       value = next;
       commit(next);
@@ -119,9 +120,24 @@ export class PropertiesWidget extends WidgetType {
     (outer as any)._pending = undefined;
     outer.replaceChildren();
     const props = parse(this.src);
-    const set = (key: string, value: unknown) =>
-      editFrontmatter(view, (d) => d.set(key, value === null ? null : d.createNode(value)));
-    const del = (key: string) => editFrontmatter(view, (d) => void d.delete(key));
+    const original = new Map(props);
+    const vault = root();
+    const note = state.active;
+    const canEdit = (key: string) => {
+      if (!outer.isConnected || view.state.readOnly || root() !== vault || state.active !== note) return false;
+      const current = readFrontmatter(view.state.doc.toString());
+      if (JSON.stringify(current[key]) === JSON.stringify(original.get(key))) return true;
+      notify(t("The block changed. Open it again to edit it."), "error");
+      return false;
+    };
+    const set = (key: string, value: unknown) => {
+      if (!canEdit(key)) return;
+      editFrontmatter(view, doc => doc.set(key, value === null ? null : doc.createNode(value)));
+      original.set(key, value);
+    };
+    const del = (key: string) => {
+      if (canEdit(key)) editFrontmatter(view, doc => void doc.delete(key));
+    };
 
     outer.classList.toggle("nz-props-read", this.read);
     const card = h("div", "cm-nz-lp-props");
@@ -140,17 +156,19 @@ export class PropertiesWidget extends WidgetType {
     }
     const head = h("div", "cm-nz-lp-props-title", "Properties");
     const raw = h("button", "nz-prop-btn nz-prop-raw", "</>");
-    raw.title = t("Edit as YAML");
+    raw.title = t("Show source");
     raw.addEventListener("click", () => {
-      view.dispatch({ selection: { anchor: 4 }, scrollIntoView: true });
-      view.focus();
+      showSource(view, Math.min(4, view.state.doc.length));
     });
     head.append(raw);
     card.append(head);
 
     const grid = h("div", "cm-nz-lp-props-grid");
     for (const [key, value] of props) {
-      const k = inlineEditor(key, "name", (v) => (v ? renameFrontmatterKey(view, key, v) : del(key)), false);
+      const k = inlineEditor(key, "name", name => {
+        if (!name) del(key);
+        else if (canEdit(key)) renameFrontmatterKey(view, key, name);
+      }, false);
       k.classList.add("k");
       const v = h("div", "v");
       v.dir = "auto";
@@ -171,7 +189,7 @@ export class PropertiesWidget extends WidgetType {
       } else if (isScalar(value)) {
         v.append(inlineEditor(show(value), "empty", (s) => set(key, typed(s, value))));
       } else {
-        const more = h("button", "nz-prop-btn", t("Edit YAML…"));
+        const more = h("button", "nz-prop-btn", t("Show source"));
         more.addEventListener("click", () => raw.click());
         v.append(h("span", "more", Array.isArray(value) ? t("{n} items", { n: value.length }) : "{…}"), more);
       }

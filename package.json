@@ -1,6 +1,6 @@
 {
   "name": "notez",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "Bilingual notes with beautiful PDF export",
   "type": "module",
   "scripts": {

@@ -36,8 +36,8 @@ annotations, styled spans, layout blocks, math, charts, frontmatter).
   or write your own ([docs/PDF-THEMES.md](docs/PDF-THEMES.md)).
 - **UI themes** — 13 built-in light and dark themes, your own theme files and
   CSS snippets ([docs/UI-THEMES.md](docs/UI-THEMES.md)).
-- **Live preview editing** (Obsidian-style) — syntax hides off the cursor line;
-  editable tables, callouts, math (KaTeX / LaTeX syntax), images, and an
+- **Live preview editing** — Markdown syntax stays hidden while you edit formatted text;
+  editable tables, callouts, math (KaTeX / LaTeX syntax), image captions, and an
   editable Properties card for the frontmatter.
 - **Charts & diagrams** — ` ```chart `, ` ```mermaid `, ` ```diagram ` (Fletcher)
   and ` ```draw ` (CeTZ) blocks, rendered inline and in the PDF; a gallery and

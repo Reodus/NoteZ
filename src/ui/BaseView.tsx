@@ -31,6 +31,7 @@ export interface BaseViewProps {
   view?: string;
   /** Inside a note: a bounded height. */
   embedded?: boolean;
+  readOnly?: boolean;
 }
 
 const LAYOUTS: [string, string, () => JSX.Element][] = [
@@ -245,7 +246,7 @@ export default function BaseView(props: BaseViewProps) {
 
   function Cell(p: { path: string; col: { id: string; editable: boolean }; value: BaseCell; first?: boolean }) {
     const isEditing = () => editing()?.row === p.path && editing()?.col === p.col.id;
-    const canEdit = () => p.col.editable && /\.md$/i.test(p.path);
+    const canEdit = () => !props.readOnly && p.col.editable && /\.md$/i.test(p.path);
     return (
       <Show when={!isEditing()} fallback={
         <input
@@ -548,7 +549,7 @@ export default function BaseView(props: BaseViewProps) {
                   return (
                     <div class="base-line" dir="auto">
                       <Show when={task}>
-                      <input type="checkbox" checked={task![1] !== " "} onChange={(e) => {
+                      <input type="checkbox" checked={task![1] !== " "} disabled={props.readOnly} onChange={(e) => {
                         const box = e.currentTarget;
                         box.disabled = true;
                         void toggleTask(row.path, line, text, row.revision).catch((error) => {
@@ -695,7 +696,7 @@ function findFile(name: string): string | null {
 }
 
 /** `![[x.base]]` / `![[x.base#View]]` inside a note: the view, read-only, with a title that opens the base. */
-export function mountBaseEmbed(el: HTMLElement, target: string, host: string | null = state.active): () => void {
+export function mountBaseEmbed(el: HTMLElement, target: string, host: string | null = state.active, readOnly = false): () => void {
   const [name, view] = target.split("|")[0].split("#");
   return render(() => {
     const path = () => findFile(name);
@@ -709,7 +710,7 @@ export function mountBaseEmbed(el: HTMLElement, target: string, host: string | n
         </div>
         <Show when={path()} fallback={<div class="base-hint">{t("{name} was not found.", { name })}</div>}>
           <Show when={src() !== undefined}>
-            <BaseView kind="base" src={src()!} thisPath={host ?? path()} view={view?.trim() || undefined} embedded />
+            <BaseView kind="base" src={src()!} thisPath={host ?? path()} view={view?.trim() || undefined} embedded readOnly={readOnly} />
           </Show>
         </Show>
       </div>

@@ -3,7 +3,7 @@
 import { EditorState, StateField, type Extension } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { readFrontmatter } from "../core/frontmatter";
-import { resolveImage } from "./livepreview";
+import { resolveImage } from "./previewAssets";
 
 /** `[[image.png]]` / `![[image.png]]` / "image.png" → "image.png". */
 const target = (v: unknown) =>
